@@ -28,4 +28,19 @@ assert auth["attachmentsByRange"]["{7, 1}"]["VariableName"] == "key"
 assert parameters("ask")[0]["WFInputType"] == "Number"
 assert all(not action["WFAskWhereToSave"] for action in parameters("documentpicker.save"))
 assert "FAMILY_HOST" not in str(actions)
+# JSON fields must use Get Dictionary Value. Property lookups silently
+# return an empty value for keys such as token on the HTTP response.
+expected_keys = {
+    "pair": {"token", "code", "url"},
+    "data": {"amount", "category", "occurred_at", "request_id", "previous"},
+    "response": {"status", "message", "error"},
+}
+for source, expected in expected_keys.items():
+    keys = {
+        p["WFDictionaryKey"] for p in parameters("getvalueforkey")
+        if p["WFInput"]["Value"].get("VariableName") == source
+        and p["WFGetDictionaryValueType"] == "Value"
+    }
+    assert keys == expected, f"{source}: expected dictionary keys {expected}, got {keys}"
+
 print("Shortcut verified", len(actions), "actions")
