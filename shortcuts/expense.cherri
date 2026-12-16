@@ -4,6 +4,13 @@
 #include 'actions/text'
 #include 'actions/scripting'
 #define color teal
+// iOS keeps the custom format selector and its pattern in different fields.
+action 'format.date' purchaseDate(text date: 'WFDate', text pattern: 'WFDateFormatString') {
+    "WFDateFormatStyle": "Custom",
+    "WFDateFormat": "Custom",
+    "WFTimeFormatStyle": "None"
+}
+
 // Render FAMILY_HOST with build.sh before installing.
 @host = "https://FAMILY_HOST"
 @auth = getFile("FAMILY_HOST-key.txt", false)
@@ -55,9 +62,8 @@ if new == "yes" {
     @labels = getKeys(categories)
     @choice = chooseFromList(labels, "Категория")
     @category = getValue(categories, choice)
-    @now = currentDate()
-    @instant = formatDate(now, "Custom", "yyyy-MM-dd'T'HH:mm:ss.SSSXXX")
-    @stamp = formatDate(now, "Custom", "yyyyMMddHHmmssSSS")
+    @instant = purchaseDate("{CurrentDate}", "yyyy-MM-dd'T'HH:mm:ss.SSSXXXXX")
+    @stamp = replaceText("[^0-9]", "", "{instant}", true, true)
     @random = randomNumber(100000, 999999)
     @number = replaceText("[^0-9]", "", "{random}", true, true)
     @uid = "{stamp}-{number}"

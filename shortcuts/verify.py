@@ -51,6 +51,15 @@ assert any(len(group) == 1 and group[0]["WFCondition"] == 5
            and group[0]["WFInput"]["Variable"]["Value"]["VariableName"] == "validation"
            for group in conditions), "compare the validation result with valid"
 
+# The iOS format selector and the custom pattern are separate fields.
+dates = parameters("format.date")
+assert len(dates) == 1, "expected one source for time and ID"
+for date in dates:
+    assert date["WFDateFormatStyle"] == date["WFDateFormat"] == "Custom", "date format selector"
+    assert date["WFDate"]["Value"]["attachmentsByRange"]["{0, 1}"]["Type"] == "CurrentDate"
+assert dates[0]["WFDateFormatString"] == "yyyy-MM-dd'T'HH:mm:ss.SSSXXXXX"
+assert fields(expense["WFJSONValues"])["occurred_at"]["attachmentsByRange"]["{0, 1}"]["VariableName"] == "when"
+
 # JSON fields must use Get Dictionary Value. Property lookups silently
 # return an empty value for keys such as token on the HTTP response.
 expected_keys = {

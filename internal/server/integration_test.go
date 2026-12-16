@@ -1,8 +1,10 @@
 package server
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -73,6 +75,22 @@ func TestLedgerFlow(t *testing.T) {
 			t.Errorf("status %d want %d, response %s", w.Code, want, w.Body.String())
 		}
 	}
+	var logs bytes.Buffer
+	oldLogger := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(oldLogger) })
+	check(key, `{"amount":"235671","category":"food","occurred_at":"private_input","request_id":"private_id"}`, 400)
+	check(key, `{"unexpected_private_key":"private_value"}`, 400)
+	check(key, `{"amount":"235671","category":"food","occurred_at":123,"request_id":"private_id"}`, 400)
+	if !strings.Contains(logs.String(), "occurred_at_format") || !strings.Contains(logs.String(), "occurred_at_type") || !strings.Contains(logs.String(), "invalid_json") {
+		t.Error("missing expense diagnostic")
+	}
+	for _, sensitive := range []string{key, "235671", "food", "private_input", "private_id", "unexpected_private_key", "private_value"} {
+		if strings.Contains(logs.String(), sensitive) {
+			t.Fatal("request data leaked into logs")
+		}
+	}
+	slog.SetDefault(oldLogger)
 	check(strings.Repeat("x", 43), body, 401)
 	check(key, strings.Replace(body, "1250,50", "0", 1), 400)
 	check(key, strings.Replace(body, `"1250,50"`, "null", 1), 400)
@@ -125,6 +143,30 @@ func TestLedgerFlow(t *testing.T) {
 	check(newKey, strings.Replace(body, "order-001", "order-002", 1), 200)
 	if len(read()) != 2 {
 		t.Fatal("new purchase lost")
+	}
+	// The first iPhone template produced an empty timestamp and only the
+	// six-digit random suffix. A retry must reuse the first receipt time.
+	legacy := `{"category":"food","amount":"250","occurred_at":"","request_id":"-123456"}`
+	check(newKey, strings.Replace(legacy, "-123456", "normal", 1), 400)
+	check(newKey, strings.Replace(legacy, `"occurred_at":""`, `"occurred_at":null`, 1), 400)
+	check(newKey, strings.Replace(legacy, `"occurred_at":"",`, "", 1), 400)
+	check(newKey, strings.Replace(legacy, `"occurred_at":""`, `"occurred_at":"bad"`, 1), 400)
+	received := time.Now().Add(-time.Second)
+	check(newKey, legacy, 200)
+	check(newKey, legacy, 200)
+	check(newKey, strings.Replace(legacy, "250", "251", 1), 409)
+	check(newKey, strings.Replace(legacy, "food", "cafe", 1), 409)
+	check(newKey, strings.Replace(legacy, `"occurred_at":""`, `"occurred_at":"2025-01-03T10:00:00Z"`, 1), 409)
+	entries, err := db.Latest(ctx, alice)
+	if err != nil || len(entries) != 2 || entries[0].Amount != 25000 || entries[0].At.Before(received) {
+		t.Fatal("expected a single new purchase at receipt time", err)
+	}
+	if ok, err := db.Cancel(ctx, alice, entries[0].ID); err != nil || !ok {
+		t.Fatal("cancel legacy purchase", err)
+	}
+	w := post("expenses", newKey, legacy)
+	if w.Code != 200 || !strings.Contains(w.Body.String(), "canceled") {
+		t.Fatal("replayed canceled legacy purchase")
 	}
 	if err := db.Revoke(ctx, alice); err != nil {
 		t.Fatal(err)

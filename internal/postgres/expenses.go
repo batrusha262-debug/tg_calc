@@ -23,11 +23,11 @@ func (s *Store) Record(ctx context.Context, token string, users [2]int64, e ledg
 	`
 	const query string = `
 		INSERT INTO family.expenses (owner_id, request_id, category, amount, occurred_at)
-		VALUES ($1, $2, $3, $4, $5)
+		VALUES ($1, $2, $3, $4, COALESCE($5::timestamptz, now()))
 		ON CONFLICT (owner_id, request_id) DO NOTHING
 	`
 	const lookup string = `
-		SELECT id, category, amount, occurred_at, canceled_at IS NOT NULL
+		SELECT id, category, amount, occurred_at, canceled_at IS NOT NULL, created_at
 		FROM family.expenses WHERE owner_id = $1 AND request_id = $2
 	`
 	tx, err := s.pool.Begin(ctx)
@@ -42,14 +42,24 @@ func (s *Store) Record(ctx context.Context, token string, users [2]int64, e ledg
 	if err != nil {
 		return e, fmt.Errorf("identify device: %w", err)
 	}
-	if _, err = tx.Exec(ctx, query, e.User, e.RequestID, e.Category, e.Amount, e.At); err != nil {
+	// Legacy Shortcuts sent empty dates. PostgreSQL now() is also the created_at
+	// default, so retries can compare against the original transaction time.
+	var occurredAt *time.Time
+	if !e.At.IsZero() {
+		occurredAt = &e.At
+	}
+	if _, err = tx.Exec(ctx, query, e.User, e.RequestID, e.Category, e.Amount, occurredAt); err != nil {
 		return e, fmt.Errorf("insert purchase: %w", err)
 	}
 	// A separate READ COMMITTED statement sees a concurrent insert after ON CONFLICT waited.
 	var existing ledger.Expense
-	err = tx.QueryRow(ctx, lookup, e.User, e.RequestID).Scan(&e.ID, &existing.Category, &existing.Amount, &existing.At, &e.Canceled)
+	var createdAt time.Time
+	err = tx.QueryRow(ctx, lookup, e.User, e.RequestID).Scan(&e.ID, &existing.Category, &existing.Amount, &existing.At, &e.Canceled, &createdAt)
 	if err != nil {
 		return e, fmt.Errorf("read saved purchase: %w", err)
+	}
+	if e.At.IsZero() {
+		e.At = createdAt
 	}
 	if existing.Category != e.Category || existing.Amount != e.Amount || !existing.At.Equal(e.At.Truncate(time.Microsecond)) {
 		return e, ErrConflict

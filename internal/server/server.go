@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"math/big"
 	"net/http"
 	"regexp"
@@ -38,10 +39,10 @@ type pairing struct {
 	Code  string `json:"code"`
 }
 type purchase struct {
-	Category  string    `json:"category"`
-	Amount    string    `json:"amount"`
-	RequestID string    `json:"request_id"`
-	At        time.Time `json:"occurred_at"`
+	Category  string  `json:"category"`
+	Amount    string  `json:"amount"`
+	RequestID string  `json:"request_id"`
+	At        *string `json:"occurred_at"`
 }
 type receipt struct {
 	ID      int64  `json:"id"`
@@ -73,10 +74,47 @@ func (a api) pair(w http.ResponseWriter, r *http.Request) {
 
 var requestID = regexp.MustCompile(`^[a-zA-Z0-9._:-]{1,100}$`)
 
+// A broken date formatter also removed the timestamp from the old identifier.
+var legacyID = regexp.MustCompile(`^-[1-9][0-9]{5}$`)
+
+func (p purchase) expense(now time.Time) (ledger.Expense, string) {
+	e := ledger.Expense{RequestID: p.RequestID, Category: p.Category, Amount: ledger.ParseAmount(p.Amount)}
+	switch {
+	case e.Amount == 0:
+		return e, "amount"
+	case ledger.Categories[e.Category] == "":
+		return e, "category"
+	case !requestID.MatchString(e.RequestID):
+		return e, "request_id"
+	case p.At == nil:
+		return e, "occurred_at_missing"
+	case *p.At == "" && legacyID.MatchString(p.RequestID):
+		// Zero tells Record to use the first database receipt time.
+		return e, ""
+	case *p.At == "":
+		return e, "occurred_at_empty"
+	}
+	at, err := time.Parse(time.RFC3339Nano, *p.At)
+	if err != nil {
+		return e, "occurred_at_format"
+	}
+	if at.Year() < 2000 || at.After(now.Add(10*time.Minute)) {
+		return e, "occurred_at_range"
+	}
+	e.At = at
+	return e, ""
+}
+
+// Log only server-defined codes. Decoder errors can include the actual input.
+func reject(w http.ResponseWriter, r *http.Request, status int, code, reason string) {
+	slog.WarnContext(r.Context(), "expense rejected", "status", status, "code", code, "reason", reason)
+	respond(w, status, code)
+}
+
 func (a api) record(w http.ResponseWriter, r *http.Request) {
 	token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 	if !ok || len(token) != 43 {
-		respond(w, 401, "unauthorized")
+		reject(w, r, 401, "unauthorized", "authorization_header")
 		return
 	}
 	if !a.allowed(w, r, "expenses", 120) {
@@ -85,37 +123,62 @@ func (a api) record(w http.ResponseWriter, r *http.Request) {
 	var input purchase
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
 	dec.DisallowUnknownFields()
-	if dec.Decode(&input) != nil || dec.Decode(new(any)) != io.EOF {
-		respond(w, 400, "invalid_json")
+	if err := dec.Decode(&input); err != nil {
+		reason := "malformed_or_unknown_field"
+		var fieldErr *json.UnmarshalTypeError
+		var sizeErr *http.MaxBytesError
+		switch {
+		case errors.As(err, &fieldErr):
+			reason = "field_type"
+			switch fieldErr.Field {
+			case "amount", "category", "request_id", "occurred_at":
+				reason = fieldErr.Field + "_type"
+			}
+		case errors.As(err, &sizeErr):
+			reason = "body_too_large"
+		}
+		reject(w, r, 400, "invalid_json", reason)
 		return
 	}
-	amount := ledger.ParseAmount(input.Amount)
-	if amount == 0 || ledger.Categories[input.Category] == "" || !requestID.MatchString(input.RequestID) || input.At.Year() < 2000 || input.At.After(time.Now().Add(10*time.Minute)) {
-		respond(w, 400, "invalid_purchase")
+	if dec.Decode(new(any)) != io.EOF {
+		reject(w, r, 400, "invalid_json", "trailing_data")
 		return
 	}
-	result, err := a.store.Record(r.Context(), token, a.users, ledger.Expense{RequestID: input.RequestID, At: input.At, Amount: amount, Category: input.Category})
+	expense, reason := input.expense(time.Now())
+	if reason != "" {
+		code := "invalid_purchase"
+		if reason == "occurred_at_format" || reason == "occurred_at_empty" {
+			code = "invalid_json"
+		}
+		reject(w, r, 400, code, reason)
+		return
+	}
+	result, err := a.store.Record(r.Context(), token, a.users, expense)
 	switch {
 	case errors.Is(err, postgres.ErrUnauthorized):
-		respond(w, 401, "unauthorized")
+		reject(w, r, 401, "unauthorized", "unconfirmed_or_revoked")
 	case errors.Is(err, postgres.ErrConflict):
-		respond(w, 409, "request_id_conflict")
+		reject(w, r, 409, "request_id_conflict", "changed_purchase")
 	case err != nil:
-		respond(w, 503, "unavailable")
+		reject(w, r, 503, "unavailable", "storage")
 	case result.Canceled:
+		slog.InfoContext(r.Context(), "expense acknowledged", "status", "canceled")
 		respond(w, 200, receipt{result.ID, "canceled", "Запись уже отменена"})
 	default:
-		respond(w, 200, receipt{result.ID, "saved", "Записано " + ledger.Money(amount) + " · " + ledger.Categories[input.Category]})
+		slog.InfoContext(r.Context(), "expense acknowledged", "status", "saved", "legacy_empty_time", expense.At.IsZero())
+		respond(w, 200, receipt{result.ID, "saved", "Записано " + ledger.Money(result.Amount) + " · " + ledger.Categories[input.Category]})
 	}
 }
 
 func (a api) allowed(w http.ResponseWriter, r *http.Request, key string, n int) bool {
 	ok, err := a.store.Allow(r.Context(), key, n)
 	if err != nil {
+		slog.ErrorContext(r.Context(), "limit check failed", "route", key)
 		respond(w, 503, "unavailable")
 		return false
 	}
 	if !ok {
+		slog.WarnContext(r.Context(), "rate limited", "route", key)
 		w.Header().Set("Retry-After", "60")
 		respond(w, 429, "rate_limited")
 	}
