@@ -18,38 +18,7 @@ action 'format.date' purchaseDate(text date: 'WFDate', text pattern: 'WFDateForm
 if !key {
     @key = "setup"
 }
-if key == "setup" {
-    @pairBody = jsonRequest("{host}/api/pair", "POST", {})
-    @pair = getDictionary(pairBody)
-    @credential = getValue(pair, "token")
-    @code = getValue(pair, "code")
-    @link = getValue(pair, "url")
-    if !credential {
-        alert("Сервис временно недоступен. Повторите привязку позже.")
-        stop()
-    }
-    alert("Сверьте код {code} в Telegram и подтвердите привязку.", "Подключение iPhone")
-    saveFile("FAMILY_HOST-key.txt", credential, true)
-    openURL(link)
-    stop()
-}
-
-@pointer = getFile("FAMILY_HOST-next.txt", false)
-@head = getText(pointer)
-if !head {
-    @head = "empty"
-}
-@new = "yes"
-if head != "empty" {
-    menu "Есть неподтверждённая операция" {
-        item "Повторить отправку":
-            @new = "no"
-        item "Новая операция":
-            @new = "yes"
-    }
-}
-
-if new == "yes" {
+if key != "setup" {
     @raw = prompt("Сумма в рублях", "Number")
     @amount = replaceText("[   ]", "", "{raw}", true, true)
     @result = replaceText("^(?!0+([,.]0+)?$)[0-9][0-9]?[0-9]?[0-9]?[0-9]?[0-9]?[0-9]?[0-9]?[0-9]?([,.][0-9][0-9]?)?$", "valid", amount, true, true)
@@ -67,61 +36,56 @@ if new == "yes" {
     @random = randomNumber(100000, 999999)
     @number = replaceText("[^0-9]", "", "{random}", true, true)
     @uid = "{stamp}-{number}"
-    @entry = {"amount":"{amount}","category":"{category}","occurred_at":"{instant}","request_id":"{uid}","previous":"{head}"}
-    @body = getText(entry)
-    saveFile("FAMILY_HOST-{uid}.txt", body, true)
-    @head = "{uid}"
-    saveFile("FAMILY_HOST-next.txt", head, true)
 }
 
-@pending = getFile("FAMILY_HOST-{head}.txt", false)
-if !pending {
-    alert("Файл операции пока недоступен. Проверьте синхронизацию iCloud. Для новой записи выберите «Новая операция».")
-    stop()
-}
-@data = getDictionary(pending)
-@cost = getValue(data, "amount")
-@typeCode = getValue(data, "category")
-@when = getValue(data, "occurred_at")
-@identifier = getValue(data, "request_id")
-@previous = getValue(data, "previous")
-@storedID = "{identifier}"
-if storedID != head {
-    alert("Файл не совпадает с выбранной операцией. Отправка остановлена.")
-    stop()
-}
-@responseBody = jsonRequest("{host}/api/expenses", "POST", {"amount":"{cost}","category":"{typeCode}","occurred_at":"{when}","request_id":"{identifier}"}, {"Authorization":"Bearer {key}"})
-@response = getDictionary(responseBody)
-@statusField = getValue(response, "status")
-@status = "{statusField}"
-if status == "saved" || status == "canceled" {
-    @latest = getFile("FAMILY_HOST-next.txt", false)
-    @current = getText(latest)
-    if current != head {
-        alert("Сервер подтвердил операцию. Очередь изменилась, файлы оставлены для безопасного повтора.")
+// Retry only on explicit selection, keeping the original payload in memory.
+repeat attempt for 100 {
+    if key == "setup" {
+        @pairBody = jsonRequest("{host}/api/pair", "POST", {})
+        @pair = getDictionary(pairBody)
+        @credential = getValue(pair, "token")
+        @code = getValue(pair, "code")
+        @link = getValue(pair, "url")
+        if !credential {
+            alert("Сервис временно недоступен. Повторите привязку позже.")
+            stop()
+        }
+        alert("Сверьте код {code} в Telegram и подтвердите привязку. Для записи запустите команду ещё раз.", "Подключение iPhone")
+        saveFile("FAMILY_HOST-key.txt", credential, true)
+        openURL(link)
         stop()
     }
-    saveFile("FAMILY_HOST-next.txt", previous, true)
-    @cleared = "ok"
-    saveFile("FAMILY_HOST-{head}.txt", cleared, true)
-    @message = getValue(response, "message")
-    showNotification(message, "Бюджет", false)
-} else {
+
+    @responseBody = jsonRequest("{host}/api/expenses", "POST", {"amount":"{amount}","category":"{category}","occurred_at":"{instant}","request_id":"{uid}"}, {"Authorization":"Bearer {key}"})
+    @response = getDictionary(responseBody)
+    @statusField = getValue(response, "status")
+    @status = "{statusField}"
+    if status == "saved" || status == "canceled" {
+        stop()
+    }
+
     @problemField = getValue(response, "error")
     @problem = "{problemField}"
+    @reason = "Нет подтверждения"
+    if problem == "rate_limited" {
+        @reason = "Слишком часто. Повторите через минуту"
+    }
     if problem == "unauthorized" {
-        @reset = "setup"
-        saveFile("FAMILY_HOST-key.txt", reset, true)
-        alert("Запустите команду ещё раз для привязки телефона. Операция сохранена для повтора.")
-    } else {
-        if problem == "request_id_conflict" {
-            alert("С этим номером уже есть другая операция. Сверьте записи в Telegram перед новым вводом.")
+        @reason = "Ключ отключён. «Повторить» откроет привязку. Операция не записана"
+    }
+    if problem == "request_id_conflict" {
+        @reason = "Номер занят. Сверьте историю в Telegram"
+    }
+    if problem == "invalid_purchase" || problem == "invalid_json" {
+        @reason = "Сервер отклонил данные. Проверьте сумму и дату на iPhone"
+    }
+    menu "{reason} · {amount} ₽ · {choice}" {
+        item "Повторить":
+            if problem == "unauthorized" {
+                @key = "setup"
+            }
+            nothing()
+        item "Уже внесено":
             stop()
-        }
-        if problem == "invalid_purchase" || problem == "invalid_json" {
-            alert("Сервер не принял данные. Файл сохранён. Проверьте версию команды.")
-            stop()
-        }
-        alert("Нет подтверждения. Повторите отправку при следующем запуске.")
     }
 }
