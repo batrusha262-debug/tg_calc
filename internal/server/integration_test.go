@@ -1,0 +1,133 @@
+package server
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/batrusha262-debug/tg_calc/internal/ledger"
+	"github.com/batrusha262-debug/tg_calc/internal/postgres"
+)
+
+func TestLedgerFlow(t *testing.T) {
+	dsn := os.Getenv("TEST_DATABASE_URL")
+	if dsn == "" {
+		t.Skip("requires isolated TEST_DATABASE_URL")
+	}
+	ctx := t.Context()
+	db, err := postgres.Open(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	alice := time.Now().UnixMicro()
+	bob := alice + 1
+	now := time.Now().UTC().Truncate(time.Second)
+	h := New(db, "family_test_bot", [2]int64{alice, bob}, http.NotFoundHandler())
+	post := func(path, key, body string) *httptest.ResponseRecorder {
+		r := httptest.NewRequestWithContext(ctx, "POST", "/api/"+path, strings.NewReader(body))
+		r.Header.Set("Authorization", "Bearer "+key)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		return w
+	}
+	pair := func(who int64) string {
+		w := post("pair", "", "{}")
+		var p struct {
+			Token string
+			URL   string
+			Code  string
+		}
+		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &p) != nil || len(p.Token) < 32 || len(p.Code) != 6 {
+			t.Fatalf("pair %d", w.Code)
+		}
+		_, ticket, ok := strings.Cut(p.URL, "?start=")
+		if !ok {
+			t.Fatal("missing ticket")
+		}
+		if code, err := db.Claim(ctx, ticket, who); err != nil || code != p.Code {
+			t.Fatalf("claim %v", err)
+		}
+		if ok, err := db.Confirm(ctx, ticket, who+1); ok || err != nil {
+			t.Fatalf("foreign confirm %v", err)
+		}
+		if ok, err := db.Confirm(ctx, ticket, who); !ok || err != nil {
+			t.Fatalf("confirm %v", err)
+		}
+		if ok, err := db.Confirm(ctx, ticket, who); ok || err != nil {
+			t.Fatalf("reuse %v", err)
+		}
+		return p.Token
+	}
+	key := pair(alice)
+	body := fmt.Sprintf(`{"category":"food","amount":"1250,50","occurred_at":"%s","request_id":"order-001"}`, now.Format(time.RFC3339))
+	check := func(token, payload string, want int) {
+		w := post("expenses", token, payload)
+		if w.Code != want {
+			t.Errorf("status %d want %d, response %s", w.Code, want, w.Body.String())
+		}
+	}
+	check(strings.Repeat("x", 43), body, 401)
+	check(key, strings.Replace(body, "1250,50", "0", 1), 400)
+	check(key, strings.Replace(body, `"1250,50"`, "null", 1), 400)
+	check(key, strings.Replace(body, `"amount":"1250,50",`, "", 1), 400)
+	check(key, body+"{}", 400)
+	if rows, err := db.Latest(ctx, alice); err != nil || len(rows) != 0 {
+		t.Fatal("invalid request persisted", err)
+	}
+	check(key, strings.Replace(body, "food", "no", 1), 400)
+	check(key, strings.Replace(body, "{", `{"payer":2,`, 1), 400)
+	var wg sync.WaitGroup
+	for range 6 {
+		wg.Go(func() { check(key, body, 200) })
+	}
+	wg.Wait()
+	check(key, strings.Replace(body, "1250,50", "42", 1), 409)
+	other := pair(bob)
+	check(other, strings.Replace(body, "1250,50", "349.50", 1), 200)
+	ids := [2]int64{alice, bob}
+	read := func() []ledger.Expense {
+		rows, err := db.Range(ctx, ids, now, now.Add(time.Hour))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return rows
+	}
+	rows := read()
+	if len(rows) != 2 || rows[0].Amount+rows[1].Amount != 160000 {
+		t.Fatalf("rows %v", rows)
+	}
+	latest, err := db.Latest(ctx, alice)
+	if err != nil || len(latest) != 1 {
+		t.Fatalf("latest %v %v", latest, err)
+	}
+	id := latest[0].ID
+	if ok, err := db.Cancel(ctx, bob, id); ok || err != nil {
+		t.Fatal("cross cancel", err)
+	}
+	for _, want := range []bool{true, false} {
+		if ok, err := db.Cancel(ctx, alice, id); ok != want || err != nil {
+			t.Fatal("cancel", err)
+		}
+	}
+	check(key, body, 200)
+	if len(read()) != 1 {
+		t.Fatal("replay restored canceled row")
+	}
+	newKey := pair(alice)
+	check(key, body, 401)
+	check(newKey, strings.Replace(body, "order-001", "order-002", 1), 200)
+	if len(read()) != 2 {
+		t.Fatal("new purchase lost")
+	}
+	if err := db.Revoke(ctx, alice); err != nil {
+		t.Fatal(err)
+	}
+	check(newKey, body, 401)
+}

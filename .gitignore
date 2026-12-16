@@ -1,0 +1,12 @@
+.env
+.env.*
+!.env.example
+.vercel/
+*.shortcut
+*.out
+*.dump
+*.pem
+.DS_Store
+/bin/
+/api
+/tg_calc

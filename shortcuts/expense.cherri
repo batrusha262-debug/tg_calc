@@ -1,0 +1,95 @@
+#include 'actions/documents'
+#include 'actions/calendar'
+#include 'actions/web'
+#include 'actions/text'
+#include 'actions/scripting'
+#define color teal
+// Render FAMILY_HOST with build.sh before installing.
+@host = "https://FAMILY_HOST"
+@auth = getFile("FAMILY_HOST-key.txt", false)
+@key = getText(auth)
+if !key {
+    @key = "setup"
+}
+if key == "setup" {
+    @pair = jsonRequest("{host}/api/pair", "POST", {})
+    @credential = pair['token']
+    @code = pair['code']
+    @link = pair['url']
+    if !credential {
+        alert("Сервис временно недоступен. Повторите привязку позже.")
+        stop()
+    }
+    alert("Сверьте код {code} в Telegram и подтвердите привязку.", "Подключение iPhone")
+    saveFile("FAMILY_HOST-key.txt", credential, true)
+    openURL(link)
+    stop()
+}
+
+@pointer = getFile("FAMILY_HOST-next.txt", false)
+@head = getText(pointer)
+if !head {
+    @head = "empty"
+}
+@new = "yes"
+if head != "empty" {
+    menu "Есть неподтверждённая покупка" {
+        item "Повторить отправку":
+            @new = "no"
+        item "Новая покупка":
+            @new = "yes"
+    }
+}
+
+if new == "yes" {
+    @raw = prompt("Сумма в рублях", "Number")
+    @amount = replaceText("[   ]", "", "{raw}", true, true)
+    @invalid = replaceText("^(?!0+([,.]0+)?$)[0-9][0-9]?[0-9]?[0-9]?[0-9]?[0-9]?[0-9]?[0-9]?[0-9]?([,.][0-9][0-9]?)?$", "", amount, true, true)
+    if invalid || !amount {
+        alert("Введите сумму с точностью до копейки")
+        stop()
+    }
+    @categories = {"Продукты":"food","Кафе":"cafe","Транспорт":"transport","Дом":"home","Здоровье":"health","Досуг":"fun","Другое":"other"}
+    @labels = getKeys(categories)
+    @choice = chooseFromList(labels, "Категория")
+    @category = getValue(categories, choice)
+    @now = currentDate()
+    @instant = formatDate(now, "Custom", "yyyy-MM-dd'T'HH:mm:ss.SSSXXX")
+    @stamp = formatDate(now, "Custom", "yyyyMMddHHmmssSSS")
+    @random = randomNumber(100000, 999999)
+    @number = replaceText("[^0-9]", "", "{random}", true, true)
+    @uid = "{stamp}-{number}"
+    @entry = {"amount":"{amount}","category":"{category}","occurred_at":"{instant}","request_id":"{uid}","previous":"{head}"}
+    @body = getText(entry)
+    saveFile("FAMILY_HOST-{uid}.txt", body, true)
+    @head = "{uid}"
+    saveFile("FAMILY_HOST-next.txt", head, true)
+}
+
+@pending = getFile("FAMILY_HOST-{head}.txt")
+@data = getDictionary(pending)
+@cost = data['amount']
+@typeCode = data['category']
+@when = data['occurred_at']
+@identifier = data['request_id']
+@previous = data['previous']
+@response = jsonRequest("{host}/api/expenses", "POST", {"amount":"{cost}","category":"{typeCode}","occurred_at":"{when}","request_id":"{identifier}"}, {"Authorization":"Bearer {key}"})
+@statusField = response['status']
+@status = "{statusField}"
+if status == "saved" || status == "canceled" {
+    saveFile("FAMILY_HOST-next.txt", previous, true)
+    @cleared = "ok"
+    saveFile("FAMILY_HOST-{head}.txt", cleared, true)
+    @message = response['message']
+    showNotification(message, "Расход", false)
+} else {
+    @problemField = response['error']
+    @problem = "{problemField}"
+    if problem == "unauthorized" {
+        @reset = "setup"
+        saveFile("FAMILY_HOST-key.txt", reset, true)
+        alert("Запустите команду ещё раз для привязки телефона. Покупка сохранена для повтора.")
+    } else {
+        alert("Нет подтверждения. Повторите отправку при следующем запуске.")
+    }
+}

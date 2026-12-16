@@ -1,0 +1,14 @@
+version: "2"
+run:
+  timeout: 4m
+linters:
+  default: standard
+  enable:
+    - bodyclose
+    - errorlint
+    - noctx
+    - sqlclosecheck
+formatters:
+  enable:
+    - gofmt
+    - goimports
