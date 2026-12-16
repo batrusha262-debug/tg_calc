@@ -62,7 +62,7 @@ func TestWebhook(t *testing.T) {
 	if err := db.Pair(ctx, creds, creds, "000123"); err != nil {
 		t.Fatal(err)
 	}
-	var rejectWidget, failReceipt atomic.Bool
+	var failReceipt atomic.Bool
 	calls := make(chan string, 30)
 	tg := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var payload string
@@ -85,11 +85,6 @@ func TestWebhook(t *testing.T) {
 			payload = string(data)
 		}
 		calls <- r.URL.Path + " " + payload
-		if rejectWidget.Load() && r.URL.Path == "/sendWidget" {
-			w.WriteHeader(400)
-			_, _ = io.WriteString(w, `{"ok":false,"description":"unsupported widget"}`)
-			return
-		}
 		if failReceipt.Load() && r.URL.Path == "/sendMessage" {
 			w.WriteHeader(502)
 			_, _ = io.WriteString(w, `{"ok":false}`)
@@ -100,6 +95,7 @@ func TestWebhook(t *testing.T) {
 	defer tg.Close()
 	b := New(db, ids, [2]string{"А", "Б"}, time.UTC, "test", "secret")
 	b.base = tg.URL + "/"
+	b.AppURL = "https://example.org/app"
 	send := func(id int64, kind, secret, text, cb string) int {
 		sender := map[string]any{"id": id}
 		msg := map[string]any{"from": sender, "chat": map[string]any{"type": kind, "id": id}, "text": text, "message_id": 12}
@@ -146,17 +142,17 @@ func TestWebhook(t *testing.T) {
 	}
 	for _, viewer := range ids {
 		send(viewer, "private", "secret", "/menu", "")
-		want("sendWidget", "chat_data", "Сегодня", "125050", "income", "show:month", "last", "refresh")
+		want("sendMessage", "web_app", "https://example.org/app", "Сегодня", "1 250,50", "income", "show:month", "last", "refresh")
 	}
 	send(user, "private", "secret", "", "refresh")
 	want("answerCallbackQuery")
-	want("editMessageWidgetData", "chat_data")
+	want("editMessageText", "web_app")
 	send(user, "private", "secret", "", "show:today")
 	want("answerCallbackQuery")
 	want("sendPhoto", "1 250,50", "menu")
 	send(user, "private", "secret", "", "menu")
 	want("answerCallbackQuery")
-	want("sendWidget", "income")
+	want("sendMessage", "income", "web_app")
 	send(user, "private", "secret", "/report", "")
 	want("1 250,50")
 	send(user, "private", "secret", "", "r:week:me")
@@ -184,9 +180,9 @@ func TestWebhook(t *testing.T) {
 	want("отмен")
 	send(user, "private", "secret", "/report", "")
 	want("Расходов нет")
-	rejectWidget.Store(true)
+	b.AppURL = ""
 	send(user, "private", "secret", "/menu", "")
-	want("sendWidget")
+
 	want("sendMessage", "Сегодня", "Доходы", "show:month")
 	send(user, "private", "secret", "", "revoke")
 	want("answerCallbackQuery")
@@ -208,7 +204,7 @@ func TestMenuAcrossMonths(t *testing.T) {
 		{At: now.AddDate(0, 0, -1), Amount: 30000},
 		{At: now.Add(-12 * time.Hour).UTC(), Amount: 40000},
 	}
-	text := newDashboard(now, rows, 0, "Другой").text()
+	text := menuText(now, rows)
 	for _, want := range []string{"Сегодня · −400 ₽", "7 дней · −900 ₽", "Месяц · −700 ₽"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("want %q in %s", want, text)

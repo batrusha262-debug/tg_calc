@@ -22,15 +22,6 @@ func (s *Store) Record(ctx context.Context, token string, users [2]int64, e ledg
 		WHERE token_hash = $1 AND confirmed_at IS NOT NULL AND revoked_at IS NULL
 		AND owner_id IN ($2, $3) FOR SHARE
 	`
-	const query string = `
-		INSERT INTO family.expenses (owner_id, request_id, category, amount, occurred_at)
-		VALUES ($1, $2, $3, $4, COALESCE($5::timestamptz, now()))
-		ON CONFLICT (owner_id, request_id) DO NOTHING
-	`
-	const lookup string = `
-		SELECT id, category, amount, occurred_at, canceled_at IS NOT NULL, created_at
-		FROM family.expenses WHERE owner_id = $1 AND request_id = $2
-	`
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return e, fmt.Errorf("begin purchase: %w", err)
@@ -43,6 +34,34 @@ func (s *Store) Record(ctx context.Context, token string, users [2]int64, e ledg
 	if err != nil {
 		return e, fmt.Errorf("identify device: %w", err)
 	}
+	return saveEntry(ctx, tx, e)
+}
+
+// RecordTelegram requires a user authenticated by the signed Mini App launch.
+// The device endpoint always resolves its owner under a row lock in Record.
+func (s *Store) RecordTelegram(ctx context.Context, user int64, e ledger.Entry) (ledger.Entry, error) {
+	if user <= 0 {
+		return e, ErrUnauthorized
+	}
+	e.User = user
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return e, fmt.Errorf("begin Telegram entry: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	return saveEntry(ctx, tx, e)
+}
+
+func saveEntry(ctx context.Context, tx pgx.Tx, e ledger.Entry) (ledger.Entry, error) {
+	const query string = `
+		INSERT INTO family.expenses (owner_id, request_id, category, amount, occurred_at)
+		VALUES ($1, $2, $3, $4, COALESCE($5::timestamptz, now()))
+		ON CONFLICT (owner_id, request_id) DO NOTHING
+	`
+	const lookup string = `
+		SELECT id, category, amount, occurred_at, canceled_at IS NOT NULL, created_at
+		FROM family.expenses WHERE owner_id = $1 AND request_id = $2
+	`
 	ok, err := allow(ctx, tx, fmt.Sprintf("entries-%d", e.User), 120)
 	if err != nil {
 		return e, err

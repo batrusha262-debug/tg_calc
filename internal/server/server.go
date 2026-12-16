@@ -22,11 +22,15 @@ type api struct {
 	store    *postgres.Store
 	username string
 	users    [2]int64
+	mini     MiniApp
 }
 
-func New(store *postgres.Store, username string, users [2]int64, hook http.Handler) http.Handler {
-	a := api{store, username, users}
+func New(store *postgres.Store, username string, users [2]int64, hook http.Handler, mini MiniApp) http.Handler {
+	a := api{store, username, users, mini}
 	mux := http.NewServeMux()
+	mux.HandleFunc("GET /app", a.app)
+	mux.HandleFunc("GET /api/budget", a.budget)
+	mux.HandleFunc("POST /api/budget/entries", a.addEntry)
 	mux.HandleFunc("POST /api/pair", a.pair)
 	mux.HandleFunc("POST /api/expenses", a.record)
 	mux.Handle("POST /api/telegram", hook)
@@ -117,6 +121,10 @@ func (a api) record(w http.ResponseWriter, r *http.Request) {
 		reject(w, r, 401, "unauthorized", "authorization_header")
 		return
 	}
+	a.save(w, r, token, 0)
+}
+
+func (a api) save(w http.ResponseWriter, r *http.Request, token string, telegramUser int64) {
 	var input purchase
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
 	dec.DisallowUnknownFields()
@@ -150,7 +158,17 @@ func (a api) record(w http.ResponseWriter, r *http.Request) {
 		reject(w, r, 400, code, reason)
 		return
 	}
-	result, err := a.store.Record(r.Context(), token, a.users, entry)
+	var result ledger.Entry
+	var err error
+	if telegramUser > 0 {
+		if entry.At.IsZero() {
+			respond(w, 400, "invalid_purchase")
+			return
+		}
+		result, err = a.store.RecordTelegram(r.Context(), telegramUser, entry)
+	} else {
+		result, err = a.store.Record(r.Context(), token, a.users, entry)
+	}
 	switch {
 	case errors.Is(err, postgres.ErrUnauthorized):
 		reject(w, r, 401, "unauthorized", "unconfirmed_or_revoked")
@@ -173,12 +191,12 @@ func (a api) record(w http.ResponseWriter, r *http.Request) {
 func (a api) allowed(w http.ResponseWriter, r *http.Request, key string, n int) bool {
 	ok, err := a.store.Allow(r.Context(), key, n)
 	if err != nil {
-		slog.ErrorContext(r.Context(), "limit check failed", "route", key)
+		slog.ErrorContext(r.Context(), "limit check failed", "route", r.Pattern)
 		respond(w, 503, "unavailable")
 		return false
 	}
 	if !ok {
-		slog.WarnContext(r.Context(), "rate limited", "route", key)
+		slog.WarnContext(r.Context(), "rate limited", "route", r.Pattern)
 		w.Header().Set("Retry-After", "60")
 		respond(w, 429, "rate_limited")
 	}

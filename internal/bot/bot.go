@@ -17,6 +17,7 @@ import (
 )
 
 type Bot struct {
+	AppURL       string
 	db           *postgres.Store
 	ids          [2]int64
 	names        [2]string

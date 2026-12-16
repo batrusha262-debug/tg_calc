@@ -85,11 +85,14 @@ func run() error {
 	}
 	defer store.Close()
 	hook := bot.New(store, c.ids, c.names, c.zone, c.token, c.secret)
+	if host := os.Getenv("VERCEL_PROJECT_PRODUCTION_URL"); host != "" {
+		hook.AppURL = "https://" + host + "/app"
+	}
 	port := os.Getenv("PORT")
 	if port == "" {
 		port = "8080"
 	}
-	srv := http.Server{Addr: ":" + port, Handler: server.New(store, c.username, c.ids, hook), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 25 * time.Second, IdleTimeout: 60 * time.Second}
+	srv := http.Server{Addr: ":" + port, Handler: server.New(store, c.username, c.ids, hook, server.MiniApp{Token: c.token, Zone: c.zone, Names: c.names}), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 25 * time.Second, IdleTimeout: 60 * time.Second}
 	if err = srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		return fmt.Errorf("serve http: %w", err)
 	}

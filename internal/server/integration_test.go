@@ -31,7 +31,7 @@ func TestLedgerFlow(t *testing.T) {
 	alice := time.Now().UnixMicro()
 	bob := alice + 1
 	now := time.Now().UTC().Truncate(time.Second)
-	h := New(db, "family_test_bot", [2]int64{alice, bob}, http.NotFoundHandler())
+	h := New(db, "family_test_bot", [2]int64{alice, bob}, http.NotFoundHandler(), MiniApp{})
 	post := func(path, key, body string) *httptest.ResponseRecorder {
 		r := httptest.NewRequestWithContext(ctx, "POST", "/api/"+path, strings.NewReader(body))
 		r.Header.Set("Authorization", "Bearer "+key)

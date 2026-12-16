@@ -87,7 +87,7 @@ func (b *Bot) post(ctx context.Context, method, contentType string, body io.Read
 	if err = json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&result); err != nil {
 		return fmt.Errorf("decode telegram response: %w", err)
 	}
-	if (method == "editMessageMedia" || method == "editMessageText" || method == "editMessageWidgetData") && resp.StatusCode == 400 && strings.Contains(result.Description, "message is not modified") {
+	if (method == "editMessageMedia" || method == "editMessageText") && resp.StatusCode == 400 && strings.Contains(result.Description, "message is not modified") {
 		return nil
 	}
 	if resp.StatusCode == 400 || resp.StatusCode == 403 || resp.StatusCode == 404 {
