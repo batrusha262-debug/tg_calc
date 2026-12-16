@@ -1,8 +1,6 @@
 module github.com/batrusha262-debug/tg_calc
 
-go 1.26.0
-
-toolchain go1.26.12
+go 1.27.5
 
 require (
 	github.com/go-fonts/dejavu v0.3.4

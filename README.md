@@ -24,7 +24,7 @@
 
 ## Локальный запуск
 
-Нужны Go 1.26 с патчами безопасности, PostgreSQL 17 и Goose. Для разработки используйте отдельную базу. Любая команда `goose down` удаляет данные последней миграции.
+Нужны Go 1.27.5, PostgreSQL 17 и Goose. Для разработки используйте отдельную базу. Любая команда `goose down` удаляет данные последней миграции.
 
 ```sh
 go install -tags='no_clickhouse no_mssql no_mysql no_sqlite3 no_turso no_vertica no_ydb' github.com/pressly/goose/v3/cmd/goose@v3.22.1
@@ -42,6 +42,8 @@ set +a
 GOOSE_DRIVER=postgres GOOSE_DBSTRING="$DATABASE_URL" goose -dir migrations up
 go run ./cmd/api
 ```
+
+CI и Vercel читают версию Go из `go.mod`. Для Supabase приложение использует встроенный [корневой сертификат](https://supabase-downloads.s3-ap-southeast-1.amazonaws.com/prod/ssl/prod-ca-2021.crt) при подключении к `*.pooler.supabase.com`. Для запуска Goose через этот пул с `sslmode=verify-full` задайте `PGSSLROOTCERT="$PWD/internal/postgres/supabase-root-2021.crt"`.
 
 Для разработки с одной ролью достаточно владельца **локальной** базы. В продакшене миграции выполняет владелец, приложение работает под отдельной ролью.
 

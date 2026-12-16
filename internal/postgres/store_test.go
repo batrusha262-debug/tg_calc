@@ -39,3 +39,15 @@ func TestExpiryAndLimits(t *testing.T) {
 		}
 	}
 }
+
+func TestPoolerTrust(t *testing.T) {
+	store, err := Open(t.Context(), "postgres://tg_calc_app.test@aws-0-eu-central-1.pooler.supabase.com:6543/postgres?sslmode=verify-full")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	tls := store.pool.Config().ConnConfig.TLSConfig
+	if tls == nil || tls.InsecureSkipVerify || tls.ServerName != "aws-0-eu-central-1.pooler.supabase.com" || tls.RootCAs == nil {
+		t.Fatal("missing verified Supabase trust chain or hostname")
+	}
+}

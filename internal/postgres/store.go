@@ -3,13 +3,19 @@ package postgres
 import (
 	"context"
 	"crypto/sha256"
+	"crypto/x509"
+	_ "embed"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
+
+//go:embed supabase-root-2021.crt
+var supabaseRoot []byte
 
 type Store struct{ pool *pgxpool.Pool }
 
@@ -17,6 +23,14 @@ func Open(ctx context.Context, dsn string) (*Store, error) {
 	cfg, err := pgxpool.ParseConfig(dsn)
 	if err != nil {
 		return nil, fmt.Errorf("parse database config: %w", err)
+	}
+	// Shared Supavisor uses a private CA. Never replace a caller-supplied root.
+	if tls := cfg.ConnConfig.TLSConfig; tls != nil && !tls.InsecureSkipVerify && tls.RootCAs == nil && strings.HasSuffix(cfg.ConnConfig.Host, ".pooler.supabase.com") {
+		roots := x509.NewCertPool()
+		if !roots.AppendCertsFromPEM(supabaseRoot) {
+			return nil, errors.New("invalid embedded Supabase root")
+		}
+		tls.RootCAs = roots
 	}
 	cfg.MaxConns = 3
 	cfg.MinConns = 0
