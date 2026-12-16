@@ -122,19 +122,30 @@ func (b *Bot) command(ctx context.Context, id int64, text string) error {
 			}
 			return b.send(ctx, id, "Сверьте код "+code+" с командой на своём iPhone. Подтверждайте только свою привязку. Предыдущий ключ отключится.", [][]button{{{"Это мой iPhone", "pair:" + arg}}})
 		}
+	case "/menu":
+		return b.menu(ctx, id, 0)
 	case "/report":
 		return b.report(ctx, id, 0, "month", "all")
 	case "/last":
 		return b.last(ctx, id)
 	case "/revoke":
-		return b.send(ctx, id, "Отключить запись с вашего iPhone?", [][]button{{{"Отключить", "revoke"}}})
+		return b.send(ctx, id, "Отключить запись с вашего iPhone?", [][]button{{{"Отключить", "revoke"}, {"Назад", "menu"}}})
 	}
-	return b.send(ctx, id, "Семейные расходы\n/report — отчёт\n/last — мои последние покупки\n/revoke — отключить телефон\n/id — мой Telegram ID", [][]button{{{"Отчёт", "r:month:all"}, {"Последние", "last"}}})
+	return b.menu(ctx, id, 0)
 }
 
 func (b *Bot) click(ctx context.Context, user, messageID int64, data string) error {
 	key, arg, _ := strings.Cut(data, ":")
 	switch key {
+	case "menu":
+		return b.menu(ctx, user, 0)
+	case "refresh":
+		return b.menu(ctx, user, messageID)
+	case "show":
+		if periodNames[arg] == "" {
+			return nil
+		}
+		return b.report(ctx, user, 0, arg, "all")
 	case "pair":
 		ok, err := b.db.Confirm(ctx, arg, user)
 		if err != nil {
@@ -143,12 +154,12 @@ func (b *Bot) click(ctx context.Context, user, messageID int64, data string) err
 		if !ok {
 			return b.send(ctx, user, "Ссылка истекла или уже использована.", nil)
 		}
-		return b.send(ctx, user, "iPhone подключён. Назначьте «Расход» на двойное касание в настройках iPhone.", nil)
+		return b.send(ctx, user, "iPhone подключён. Назначьте «Расход» на двойное касание в настройках iPhone.", navigation())
 	case "revoke":
 		if err := b.db.Revoke(ctx, user); err != nil {
 			return fmt.Errorf("disconnect phone: %w", err)
 		}
-		return b.send(ctx, user, "Ключ телефона отключён.", nil)
+		return b.send(ctx, user, "Ключ телефона отключён.", navigation())
 	case "last":
 		return b.last(ctx, user)
 	case "check", "cancel":
@@ -166,16 +177,16 @@ func (b *Bot) click(ctx context.Context, user, messageID int64, data string) err
 					return b.send(ctx, user, "Отменить покупку? "+b.purchaseLabel(row), [][]button{{{"Подтвердить", "cancel:" + arg}, {"Назад", "last"}}})
 				}
 			}
-			return b.send(ctx, user, "Обновите список через /last.", nil)
+			return b.send(ctx, user, "Откройте список покупок заново.", navigation())
 		}
 		ok, err := b.db.Cancel(ctx, user, id)
 		if err != nil {
 			return fmt.Errorf("cancel expense: %w", err)
 		}
 		if !ok {
-			return b.send(ctx, user, "Запись уже отменена или недоступна.", nil)
+			return b.send(ctx, user, "Запись уже отменена или недоступна.", navigation())
 		}
-		return b.send(ctx, user, "Покупка отменена. Обновите отчёт.", nil)
+		return b.send(ctx, user, "Покупка отменена.", navigation())
 	case "r":
 		period, filter, _ := strings.Cut(arg, ":")
 		if periodNames[period] == "" || (filter != "all" && filter != "me" && filter != "other") {
@@ -192,12 +203,13 @@ func (b *Bot) last(ctx context.Context, user int64) error {
 		return fmt.Errorf("list own purchases: %w", err)
 	}
 	if len(rows) == 0 {
-		return b.send(ctx, user, "Покупок пока нет.", nil)
+		return b.send(ctx, user, "Покупок пока нет.", navigation())
 	}
 	var keys [][]button
 	for _, row := range rows {
 		keys = append(keys, []button{{b.purchaseLabel(row), fmt.Sprint("check:", row.ID)}})
 	}
+	keys = append(keys, []button{{"📊 Отчёт", "show:month"}, {"🏠 Меню", "menu"}})
 	return b.send(ctx, user, "Выберите покупку для отмены. Бот попросит подтверждение.", keys)
 }
 

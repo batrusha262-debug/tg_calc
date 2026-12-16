@@ -91,7 +91,7 @@ func (b *Bot) report(ctx context.Context, user, messageID int64, period, filter 
 		{choice("today", filter, "Сегодня"), choice("week", filter, "7 дней")},
 		{choice("month", filter, "Месяц"), choice("prev", filter, "Прошлый месяц")},
 		{choice(period, "all", "Вместе"), choice(period, "me", "Я"), choice(period, "other", other)},
-		{{"Обновить", "r:" + period + ":" + filter}, {"Последние", "last"}},
+		{{"Обновить", "r:" + period + ":" + filter}, {"Покупки", "last"}, {"Меню", "menu"}},
 	}
 	png, err := s.chart("Вы", other)
 	if err != nil {

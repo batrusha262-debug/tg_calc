@@ -102,15 +102,17 @@ func TestWebhook(t *testing.T) {
 		b.ServeHTTP(w, r)
 		return w.Code
 	}
-	want := func(contains string) {
+	want := func(expected ...string) {
 		t.Helper()
 		select {
 		case msg := <-calls:
-			if !strings.Contains(msg, contains) {
-				t.Fatalf("wanted %s, got %s", contains, msg)
+			for _, contains := range expected {
+				if !strings.Contains(msg, contains) {
+					t.Fatalf("wanted %s, got %s", contains, msg)
+				}
 			}
 		default:
-			t.Fatalf("missing %s", contains)
+			t.Fatalf("missing %v", expected)
 		}
 	}
 	if send(user, "private", "bad", "/report", "") != 403 {
@@ -125,11 +127,24 @@ func TestWebhook(t *testing.T) {
 	want("000123")
 	send(user, "private", "secret", "", "pair:"+creds)
 	want("answerCallbackQuery")
-	want("подключ")
+	want("подключ", "menu")
 	e, err := db.Record(ctx, creds, ids, ledger.Expense{RequestID: "one", Amount: 125050, At: time.Now(), Category: "food"})
 	if err != nil {
 		t.Fatal(err)
 	}
+	for _, viewer := range ids {
+		send(viewer, "private", "secret", "/menu", "")
+		want("Сегодня", "1 250,50", "show:today", "show:week", "show:month", "last", "refresh")
+	}
+	send(user, "private", "secret", "", "refresh")
+	want("answerCallbackQuery")
+	want("editMessageText", "1 250,50")
+	send(user, "private", "secret", "", "show:today")
+	want("answerCallbackQuery")
+	want("sendPhoto", "1 250,50", "menu")
+	send(user, "private", "secret", "", "menu")
+	want("answerCallbackQuery")
+	want("show:week")
 	send(user, "private", "secret", "/report", "")
 	want("1 250,50")
 	send(user, "private", "secret", "", "r:week:me")
@@ -148,4 +163,20 @@ func TestWebhook(t *testing.T) {
 	want("отмен")
 	send(user, "private", "secret", "/report", "")
 	want("Расходов нет")
+}
+
+func TestMenuAcrossMonths(t *testing.T) {
+	now := time.Date(2026, 4, 2, 12, 0, 0, 0, time.FixedZone("UTC+2", 7200))
+	rows := []ledger.Expense{
+		{At: now.AddDate(0, 0, -7), Amount: 10000},
+		{At: now.AddDate(0, 0, -6), Amount: 20000},
+		{At: now.AddDate(0, 0, -1), Amount: 30000},
+		{At: now.Add(-12 * time.Hour).UTC(), Amount: 40000},
+	}
+	text := menuText(now, rows)
+	for _, want := range []string{"Сегодня · 400 ₽", "7 дней · 900 ₽", "Месяц · 700 ₽"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("want %q in %s", want, text)
+		}
+	}
 }
