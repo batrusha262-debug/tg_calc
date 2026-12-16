@@ -45,9 +45,10 @@ if head != "empty" {
 if new == "yes" {
     @raw = prompt("Сумма в рублях", "Number")
     @amount = replaceText("[   ]", "", "{raw}", true, true)
-    @invalid = replaceText("^(?!0+([,.]0+)?$)[0-9][0-9]?[0-9]?[0-9]?[0-9]?[0-9]?[0-9]?[0-9]?[0-9]?([,.][0-9][0-9]?)?$", "", amount, true, true)
-    if invalid || !amount {
-        alert("Введите сумму с точностью до копейки")
+    @result = replaceText("^(?!0+([,.]0+)?$)[0-9][0-9]?[0-9]?[0-9]?[0-9]?[0-9]?[0-9]?[0-9]?[0-9]?([,.][0-9][0-9]?)?$", "valid", amount, true, true)
+    @validation = "{result}"
+    if validation != "valid" {
+        alert("Введите положительную сумму, например 250 или 250,50")
         stop()
     }
     @categories = {"Продукты":"food","Кафе":"cafe","Транспорт":"transport","Дом":"home","Здоровье":"health","Досуг":"fun","Другое":"other"}

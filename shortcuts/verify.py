@@ -1,5 +1,6 @@
 """Check the unsigned Shortcut before sharing it or testing an import."""
 import plistlib
+import re
 import sys
 from pathlib import Path
 
@@ -28,6 +29,28 @@ assert auth["attachmentsByRange"]["{7, 1}"]["VariableName"] == "key"
 assert parameters("ask")[0]["WFInputType"] == "Number"
 assert all(not action["WFAskWhereToSave"] for action in parameters("documentpicker.save"))
 assert "FAMILY_HOST" not in str(actions)
+# Replacing a match with empty text still returns an item in Shortcuts.
+# Check the actual compiled rule and its explicit string comparison.
+clean, validate = parameters("text.replace")[:2]
+
+
+def replace(action, text):
+    assert action["WFReplaceTextRegularExpression"]
+    return re.sub(action["WFReplaceTextFind"], action["WFReplaceTextReplace"], text)
+
+
+for raw in ("250", "250,0", "250,00", "250.05", "1 250", "1\u202f250,50", "0,01", "999999999.99"):
+    assert replace(validate, replace(clean, raw)) == "valid", raw
+for raw in ("", "0", "00,00", "-250", "250,001", "250.", "1000000000"):
+    assert replace(validate, replace(clean, raw)) != "valid", raw
+
+conditions = [p["WFConditions"]["Value"]["WFActionParameterFilterTemplates"]
+              for p in parameters("conditional") if "WFConditions" in p]
+assert any(len(group) == 1 and group[0]["WFCondition"] == 5
+           and group[0].get("WFConditionalActionString") == "valid"
+           and group[0]["WFInput"]["Variable"]["Value"]["VariableName"] == "validation"
+           for group in conditions), "compare the validation result with valid"
+
 # JSON fields must use Get Dictionary Value. Property lookups silently
 # return an empty value for keys such as token on the HTTP response.
 expected_keys = {
