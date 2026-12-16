@@ -51,3 +51,59 @@ func TestPoolerTrust(t *testing.T) {
 		t.Fatal("missing verified Supabase trust chain or hostname")
 	}
 }
+
+func TestDeviceReplacement(t *testing.T) {
+	dsn := os.Getenv("TEST_DATABASE_URL")
+	if dsn == "" {
+		t.Skip("requires isolated TEST_DATABASE_URL")
+	}
+	ctx := t.Context()
+	s, err := Open(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	u := time.Now().UnixMicro()
+	claim := func(label string) string {
+		ticket := fmt.Sprint(u, label)
+		if e := s.Pair(ctx, ticket, ticket, "123456"); e != nil {
+			t.Fatal(e)
+		}
+		if code, e := s.Claim(ctx, ticket, u); e != nil || code == "" {
+			t.Fatal("claim", e)
+		}
+		return ticket
+	}
+	late := fmt.Sprint(u, "late")
+	if e := s.Pair(ctx, late, late, "123456"); e != nil {
+		t.Fatal(e)
+	}
+	old, newer := claim("first"), claim("second")
+	if ok, e := s.Confirm(ctx, newer, u); !ok || e != nil {
+		t.Fatal("confirm", e)
+	}
+	if ok, e := s.Confirm(ctx, old, u); ok || e != nil {
+		t.Fatal("stale claim replaced device", e)
+	}
+
+	if _, err := s.Claim(ctx, late, u); err != nil {
+		t.Fatal(err)
+	}
+	if ok, e := s.Confirm(ctx, late, u); ok || e != nil {
+		t.Fatal("late claim replaced newer phone", e)
+	}
+	version, e := s.DeviceVersion(ctx, u)
+	if e != nil || version == "" {
+		t.Fatal("missing device", e)
+	}
+	third := claim("third")
+	if ok, e := s.Confirm(ctx, third, u); !ok || e != nil {
+		t.Fatal(e)
+	}
+	if ok, e := s.Revoke(ctx, u, version); ok || e != nil {
+		t.Fatal("old prompt revoked new phone", e)
+	}
+	if active, e := s.DeviceVersion(ctx, u); active == "" || active == version || e != nil {
+		t.Fatal(e)
+	}
+}

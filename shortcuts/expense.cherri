@@ -41,10 +41,10 @@ if !head {
 }
 @new = "yes"
 if head != "empty" {
-    menu "Есть неподтверждённая покупка" {
+    menu "Есть неподтверждённая операция" {
         item "Повторить отправку":
             @new = "no"
-        item "Новая покупка":
+        item "Новая операция":
             @new = "yes"
     }
 }
@@ -58,9 +58,9 @@ if new == "yes" {
         alert("Введите положительную сумму, например 250 или 250,50")
         stop()
     }
-    @categories = {"Продукты":"food","Кафе":"cafe","Транспорт":"transport","Дом":"home","Здоровье":"health","Досуг":"fun","Другое":"other"}
+    @categories = {"Продукты":"food","Кафе":"cafe","Транспорт":"transport","Дом":"home","Здоровье":"health","Досуг":"fun","Другое":"other","+ Зарплата":"in_salary","+ Премия":"in_bonus","+ Подработка":"in_work","+ Подарок":"in_gift","+ Другой доход":"in_other"}
     @labels = getKeys(categories)
-    @choice = chooseFromList(labels, "Категория")
+    @choice = chooseFromList(labels, "Категория · + доход")
     @category = getValue(categories, choice)
     @instant = purchaseDate("{CurrentDate}", "yyyy-MM-dd'T'HH:mm:ss.SSSXXXXX")
     @stamp = replaceText("[^0-9]", "", "{instant}", true, true)
@@ -74,31 +74,54 @@ if new == "yes" {
     saveFile("FAMILY_HOST-next.txt", head, true)
 }
 
-@pending = getFile("FAMILY_HOST-{head}.txt")
+@pending = getFile("FAMILY_HOST-{head}.txt", false)
+if !pending {
+    alert("Файл операции пока недоступен. Проверьте синхронизацию iCloud. Для новой записи выберите «Новая операция».")
+    stop()
+}
 @data = getDictionary(pending)
 @cost = getValue(data, "amount")
 @typeCode = getValue(data, "category")
 @when = getValue(data, "occurred_at")
 @identifier = getValue(data, "request_id")
 @previous = getValue(data, "previous")
+@storedID = "{identifier}"
+if storedID != head {
+    alert("Файл не совпадает с выбранной операцией. Отправка остановлена.")
+    stop()
+}
 @responseBody = jsonRequest("{host}/api/expenses", "POST", {"amount":"{cost}","category":"{typeCode}","occurred_at":"{when}","request_id":"{identifier}"}, {"Authorization":"Bearer {key}"})
 @response = getDictionary(responseBody)
 @statusField = getValue(response, "status")
 @status = "{statusField}"
 if status == "saved" || status == "canceled" {
+    @latest = getFile("FAMILY_HOST-next.txt", false)
+    @current = getText(latest)
+    if current != head {
+        alert("Сервер подтвердил операцию. Очередь изменилась, файлы оставлены для безопасного повтора.")
+        stop()
+    }
     saveFile("FAMILY_HOST-next.txt", previous, true)
     @cleared = "ok"
     saveFile("FAMILY_HOST-{head}.txt", cleared, true)
     @message = getValue(response, "message")
-    showNotification(message, "Расход", false)
+    showNotification(message, "Бюджет", false)
 } else {
     @problemField = getValue(response, "error")
     @problem = "{problemField}"
     if problem == "unauthorized" {
         @reset = "setup"
         saveFile("FAMILY_HOST-key.txt", reset, true)
-        alert("Запустите команду ещё раз для привязки телефона. Покупка сохранена для повтора.")
+        alert("Запустите команду ещё раз для привязки телефона. Операция сохранена для повтора.")
     } else {
+        if problem == "request_id_conflict" {
+            alert("С этим номером уже есть другая операция. Сверьте записи в Telegram перед новым вводом.")
+            stop()
+        }
+        if problem == "invalid_purchase" || problem == "invalid_json" {
+            alert("Сервер не принял данные. Файл сохранён. Проверьте версию команды.")
+            stop()
+        }
         alert("Нет подтверждения. Повторите отправку при следующем запуске.")
     }
 }

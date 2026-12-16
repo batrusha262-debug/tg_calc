@@ -110,7 +110,7 @@ func TestLedgerFlow(t *testing.T) {
 	other := pair(bob)
 	check(other, strings.Replace(body, "1250,50", "349.50", 1), 200)
 	ids := [2]int64{alice, bob}
-	read := func() []ledger.Expense {
+	read := func() []ledger.Entry {
 		rows, err := db.Range(ctx, ids, now, now.Add(time.Hour))
 		if err != nil {
 			t.Fatal(err)
@@ -168,7 +168,32 @@ func TestLedgerFlow(t *testing.T) {
 	if w.Code != 200 || !strings.Contains(w.Body.String(), "canceled") {
 		t.Fatal("replayed canceled legacy purchase")
 	}
-	if err := db.Revoke(ctx, alice); err != nil {
+	income := strings.NewReplacer("order-001", "salary-001", "food", "in_salary").Replace(body)
+	w = post("expenses", newKey, income)
+	if w.Code != 200 || !strings.Contains(w.Body.String(), "Доход") {
+		t.Errorf("income response %d", w.Code)
+	}
+	check(newKey, income, 200)
+	check(newKey, strings.Replace(income, "in_salary", "food", 1), 409)
+	check(newKey, strings.Replace(income, "in_salary", "in_unknown", 1), 400)
+	current, err := db.Latest(ctx, alice)
+	if err != nil || len(current) != 2 || current[0].Category != "in_salary" || current[0].Amount != 125050 {
+		t.Fatal("missing or duplicate income", err)
+	}
+	if ok, err := db.Cancel(ctx, bob, current[0].ID); ok || err != nil {
+		t.Fatal("income ownership")
+	}
+	if ok, err := db.Cancel(ctx, alice, current[0].ID); !ok || err != nil {
+		t.Fatal("cancel income")
+	}
+	if got := post("expenses", newKey, income); got.Code != 200 || !strings.Contains(got.Body.String(), "canceled") {
+		t.Fatal("income resurrected")
+	}
+	version, err := db.DeviceVersion(ctx, alice)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := db.Revoke(ctx, alice, version); !ok || err != nil {
 		t.Fatal(err)
 	}
 	check(newKey, body, 401)

@@ -52,8 +52,16 @@ func digest(key string) []byte {
 
 // Allow shares a fixed one-minute window across Vercel instances.
 func (s *Store) Allow(ctx context.Context, bucket string, maxHits int) (bool, error) {
+	return allow(ctx, s.pool, bucket, maxHits)
+}
+
+type rowQuerier interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}
+
+func allow(ctx context.Context, db rowQuerier, bucket string, maxHits int) (bool, error) {
 	const query string = `
-		INSERT INTO family.limits (bucket, until_at, hits)
+        INSERT INTO family.limits (bucket, until_at, hits)
 		VALUES ($1, now() + interval '1 minute',1)
 		ON CONFLICT (bucket) DO UPDATE SET
 		hits = CASE WHEN limits.until_at <= now() THEN 1 ELSE limits.hits + 1 END,
@@ -62,7 +70,7 @@ func (s *Store) Allow(ctx context.Context, bucket string, maxHits int) (bool, er
 		RETURNING hits
 	`
 	var hits int
-	err := s.pool.QueryRow(ctx, query, bucket, maxHits).Scan(&hits)
+	err := db.QueryRow(ctx, query, bucket, maxHits).Scan(&hits)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}

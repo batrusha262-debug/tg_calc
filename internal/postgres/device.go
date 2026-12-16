@@ -12,7 +12,7 @@ func (s *Store) Pair(ctx context.Context, token, ticket, code string) error {
 	const query string = `
 		WITH expired AS (
 			DELETE FROM family.devices
-			WHERE (confirmed_at IS NULL AND expires_at <= now()) OR revoked_at IS NOT NULL
+			WHERE expires_at <= now() AND (confirmed_at IS NULL OR revoked_at IS NOT NULL)
 		)
 		INSERT INTO family.devices (token_hash, ticket_hash, code, expires_at)
 		VALUES ($1, $2, $3, now() + interval '5 minutes')
@@ -43,9 +43,18 @@ func (s *Store) Claim(ctx context.Context, ticket string, user int64) (string, e
 
 func (s *Store) Confirm(ctx context.Context, ticket string, user int64) (bool, error) {
 	const lock string = `SELECT pg_advisory_xact_lock($1::bigint)`
+	// A link opened late must not replace a more recently issued pairing.
+	// The common five-minute lifetime makes expires_at an ordering key.
 	const query string = `
- UPDATE family.devices SET confirmed_at = now()
- WHERE ticket_hash = $1 AND owner_id = $2 AND confirmed_at IS NULL AND expires_at > clock_timestamp()`
+        UPDATE family.devices AS candidate SET confirmed_at = now()
+        WHERE ticket_hash = $1 AND owner_id = $2 AND confirmed_at IS NULL
+          AND expires_at > clock_timestamp()
+          AND NOT EXISTS (
+              SELECT 1 FROM family.devices AS newer
+              WHERE newer.owner_id = $2 AND newer.confirmed_at IS NOT NULL
+                AND newer.expires_at >= candidate.expires_at
+          )
+    `
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return false, fmt.Errorf("begin device activation: %w", err)
@@ -75,9 +84,28 @@ const revokeQuery string = `
  UPDATE family.devices SET revoked_at = now()
  WHERE owner_id = $1 AND confirmed_at IS NOT NULL AND revoked_at IS NULL`
 
-func (s *Store) Revoke(ctx context.Context, user int64) error {
-	if _, err := s.pool.Exec(ctx, revokeQuery, user); err != nil {
-		return fmt.Errorf("revoke device: %w", err)
+// Tie the confirmation to the active pairing, never to a future phone.
+func (s *Store) DeviceVersion(ctx context.Context, user int64) (string, error) {
+	const query string = `
+        SELECT left(encode(ticket_hash, 'hex'), 24) FROM family.devices
+        WHERE owner_id = $1 AND confirmed_at IS NOT NULL AND revoked_at IS NULL
+    `
+	var version string
+	err := s.pool.QueryRow(ctx, query, user).Scan(&version)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
 	}
-	return nil
+	if err != nil {
+		return "", fmt.Errorf("find active device: %w", err)
+	}
+	return version, nil
+}
+
+func (s *Store) Revoke(ctx context.Context, user int64, version string) (bool, error) {
+	const query string = revokeQuery + ` AND left(encode(ticket_hash,'hex'),24) = $2`
+	result, err := s.pool.Exec(ctx, query, user, version)
+	if err != nil {
+		return false, fmt.Errorf("revoke device: %w", err)
+	}
+	return result.RowsAffected() == 1, nil
 }

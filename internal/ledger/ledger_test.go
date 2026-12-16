@@ -28,3 +28,11 @@ func TestCalendar(t *testing.T) {
 		}
 	}
 }
+
+func TestNegativeMoney(t *testing.T) {
+	for n, want := range map[int64]string{-1: "−0,01 ₽", -10000: "−100 ₽", -125050: "−1 250,50 ₽", 0: "0 ₽"} {
+		if got := Money(n); got != want {
+			t.Errorf("%d: %s", n, got)
+		}
+	}
+}

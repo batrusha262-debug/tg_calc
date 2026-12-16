@@ -11,11 +11,12 @@ import (
 )
 
 var (
+	ErrRateLimited  = errors.New("device rate limit reached")
 	ErrUnauthorized = errors.New("invalid device")
 	ErrConflict     = errors.New("request id already used with different details")
 )
 
-func (s *Store) Record(ctx context.Context, token string, users [2]int64, e ledger.Expense) (ledger.Expense, error) {
+func (s *Store) Record(ctx context.Context, token string, users [2]int64, e ledger.Entry) (ledger.Entry, error) {
 	const auth string = `
 		SELECT owner_id FROM family.devices
 		WHERE token_hash = $1 AND confirmed_at IS NOT NULL AND revoked_at IS NULL
@@ -42,6 +43,13 @@ func (s *Store) Record(ctx context.Context, token string, users [2]int64, e ledg
 	if err != nil {
 		return e, fmt.Errorf("identify device: %w", err)
 	}
+	ok, err := allow(ctx, tx, fmt.Sprintf("entries-%d", e.User), 120)
+	if err != nil {
+		return e, err
+	}
+	if !ok {
+		return e, ErrRateLimited
+	}
 	// Legacy Shortcuts sent empty dates. PostgreSQL now() is also the created_at
 	// default, so retries can compare against the original transaction time.
 	var occurredAt *time.Time
@@ -52,7 +60,7 @@ func (s *Store) Record(ctx context.Context, token string, users [2]int64, e ledg
 		return e, fmt.Errorf("insert purchase: %w", err)
 	}
 	// A separate READ COMMITTED statement sees a concurrent insert after ON CONFLICT waited.
-	var existing ledger.Expense
+	var existing ledger.Entry
 	var createdAt time.Time
 	err = tx.QueryRow(ctx, lookup, e.User, e.RequestID).Scan(&e.ID, &existing.Category, &existing.Amount, &existing.At, &e.Canceled, &createdAt)
 	if err != nil {
@@ -82,7 +90,7 @@ func (s *Store) Cancel(ctx context.Context, user, id int64) (bool, error) {
 	return tag.RowsAffected() == 1, nil
 }
 
-func (s *Store) Latest(ctx context.Context, user int64) ([]ledger.Expense, error) {
+func (s *Store) Latest(ctx context.Context, user int64) ([]ledger.Entry, error) {
 	const query string = `
 		SELECT id, owner_id, category, amount, occurred_at FROM family.expenses
 		WHERE owner_id = $1 AND canceled_at IS NULL
@@ -91,7 +99,7 @@ func (s *Store) Latest(ctx context.Context, user int64) ([]ledger.Expense, error
 	return s.read(ctx, query, user)
 }
 
-func (s *Store) Range(ctx context.Context, users [2]int64, from, to time.Time) ([]ledger.Expense, error) {
+func (s *Store) Range(ctx context.Context, users [2]int64, from, to time.Time) ([]ledger.Entry, error) {
 	const query string = `
 		SELECT id, owner_id, category, amount, occurred_at FROM family.expenses
 		WHERE owner_id IN ($1, $2) AND canceled_at IS NULL
@@ -101,15 +109,15 @@ func (s *Store) Range(ctx context.Context, users [2]int64, from, to time.Time) (
 	return s.read(ctx, query, users[0], users[1], from, to)
 }
 
-func (s *Store) read(ctx context.Context, query string, args ...any) ([]ledger.Expense, error) {
+func (s *Store) read(ctx context.Context, query string, args ...any) ([]ledger.Entry, error) {
 	rows, err := s.pool.Query(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("query purchases: %w", err)
 	}
 	defer rows.Close()
-	var items []ledger.Expense
+	var items []ledger.Entry
 	for rows.Next() {
-		var e ledger.Expense
+		var e ledger.Entry
 		if err := rows.Scan(&e.ID, &e.User, &e.Category, &e.Amount, &e.At); err != nil {
 			return nil, fmt.Errorf("scan purchase: %w", err)
 		}

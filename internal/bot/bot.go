@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/subtle"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -75,36 +76,44 @@ func (b *Bot) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
-	if m.Text == "/id" && u.Callback == nil {
-		if err := b.send(ctx, id, fmt.Sprintf("Ваш Telegram ID — %d", id), nil); err != nil {
-			w.WriteHeader(502)
-		}
-		return
-	}
+	bucket := fmt.Sprintf("bot-%d", id)
 	if id != b.ids[0] && id != b.ids[1] {
-		return
+		if m.Text != "/id" || u.Callback != nil {
+			return
+		}
+		bucket = "public-id"
 	}
-	ok, err := b.db.Allow(ctx, fmt.Sprintf("bot-%d", id), 60)
+	ok, err := b.db.Allow(ctx, bucket, 60)
 	if err != nil {
 		w.WriteHeader(503)
 		return
 	}
+	if u.Callback != nil {
+		answer := map[string]any{"callback_query_id": u.Callback.ID}
+		if !ok {
+			answer["text"] = "Слишком часто. Повторите через минуту."
+		}
+		if err := b.call(ctx, "answerCallbackQuery", answer); err != nil {
+			slog.Warn("could not acknowledge callback")
+		}
+	}
 	if !ok {
 		return
 	}
-	if u.Callback != nil {
-		// Expired callbacks can no longer be acknowledged, but the operation may still be retried.
-		if err := b.call(ctx, "answerCallbackQuery", map[string]any{"callback_query_id": u.Callback.ID}); err != nil {
-			slog.Warn("could not acknowledge callback")
-		}
+	switch {
+	case u.Callback != nil:
 		err = b.click(ctx, id, m.ID, u.Callback.Data)
-	} else {
+	case m.Text == "/id":
+		err = b.send(ctx, id, fmt.Sprintf("Ваш Telegram ID — %d", id), nil)
+	case m.Text != "":
 		err = b.command(ctx, id, m.Text)
 	}
 	if err != nil {
 		// Transport errors can include the token in the URL.
 		slog.Error("Telegram update failed")
-		w.WriteHeader(502)
+		if !errors.Is(err, errRejected) {
+			w.WriteHeader(502)
+		}
 	}
 }
 
@@ -122,14 +131,12 @@ func (b *Bot) command(ctx context.Context, id int64, text string) error {
 			}
 			return b.send(ctx, id, "Сверьте код "+code+" с командой на своём iPhone. Подтверждайте только свою привязку. Предыдущий ключ отключится.", [][]button{{{"Это мой iPhone", "pair:" + arg}}})
 		}
-	case "/menu":
-		return b.menu(ctx, id, 0)
-	case "/report":
-		return b.report(ctx, id, 0, "month", "all")
+	case "/report", "/income":
+		return b.report(ctx, id, 0, "month", "all", command == "/income")
 	case "/last":
 		return b.last(ctx, id)
 	case "/revoke":
-		return b.send(ctx, id, "Отключить запись с вашего iPhone?", [][]button{{{"Отключить", "revoke"}, {"Назад", "menu"}}})
+		return b.revokePrompt(ctx, id)
 	}
 	return b.menu(ctx, id, 0)
 }
@@ -141,11 +148,13 @@ func (b *Bot) click(ctx context.Context, user, messageID int64, data string) err
 		return b.menu(ctx, user, 0)
 	case "refresh":
 		return b.menu(ctx, user, messageID)
+	case "income":
+		return b.report(ctx, user, 0, "month", "all", true)
 	case "show":
 		if periodNames[arg] == "" {
 			return nil
 		}
-		return b.report(ctx, user, 0, arg, "all")
+		return b.report(ctx, user, 0, arg, "all", false)
 	case "pair":
 		ok, err := b.db.Confirm(ctx, arg, user)
 		if err != nil {
@@ -154,12 +163,19 @@ func (b *Bot) click(ctx context.Context, user, messageID int64, data string) err
 		if !ok {
 			return b.send(ctx, user, "Ссылка истекла или уже использована.", nil)
 		}
-		return b.send(ctx, user, "iPhone подключён. Назначьте «Расход» на двойное касание в настройках iPhone.", navigation())
+		return b.confirmed(ctx, user, "iPhone подключён. Назначьте «Расход» на двойное касание в настройках iPhone.")
 	case "revoke":
-		if err := b.db.Revoke(ctx, user); err != nil {
+		if arg == "" {
+			return b.revokePrompt(ctx, user)
+		}
+		ok, err := b.db.Revoke(ctx, user, arg)
+		if err != nil {
 			return fmt.Errorf("disconnect phone: %w", err)
 		}
-		return b.send(ctx, user, "Ключ телефона отключён.", navigation())
+		if !ok {
+			return b.send(ctx, user, "Привязка уже изменилась. Другие устройства не затронуты.", navigation())
+		}
+		return b.confirmed(ctx, user, "Ключ телефона отключён.")
 	case "last":
 		return b.last(ctx, user)
 	case "check", "cancel":
@@ -174,10 +190,10 @@ func (b *Bot) click(ctx context.Context, user, messageID int64, data string) err
 			}
 			for _, row := range rows {
 				if row.ID == id {
-					return b.send(ctx, user, "Отменить покупку? "+b.purchaseLabel(row), [][]button{{{"Подтвердить", "cancel:" + arg}, {"Назад", "last"}}})
+					return b.send(ctx, user, "Отменить операцию?\n"+b.entryLabel(row), [][]button{{{"Подтвердить", "cancel:" + arg}, {"Назад", "last"}}})
 				}
 			}
-			return b.send(ctx, user, "Откройте список покупок заново.", navigation())
+			return b.send(ctx, user, "Откройте список операций заново.", navigation())
 		}
 		ok, err := b.db.Cancel(ctx, user, id)
 		if err != nil {
@@ -186,13 +202,13 @@ func (b *Bot) click(ctx context.Context, user, messageID int64, data string) err
 		if !ok {
 			return b.send(ctx, user, "Запись уже отменена или недоступна.", navigation())
 		}
-		return b.send(ctx, user, "Покупка отменена.", navigation())
-	case "r":
+		return b.confirmed(ctx, user, "Операция отменена.")
+	case "r", "i":
 		period, filter, _ := strings.Cut(arg, ":")
 		if periodNames[period] == "" || (filter != "all" && filter != "me" && filter != "other") {
 			return nil
 		}
-		return b.report(ctx, user, messageID, period, filter)
+		return b.report(ctx, user, messageID, period, filter, key == "i")
 	}
 	return nil
 }
@@ -203,16 +219,39 @@ func (b *Bot) last(ctx context.Context, user int64) error {
 		return fmt.Errorf("list own purchases: %w", err)
 	}
 	if len(rows) == 0 {
-		return b.send(ctx, user, "Покупок пока нет.", navigation())
+		return b.send(ctx, user, "Пока нет операций.", navigation())
 	}
 	var keys [][]button
 	for _, row := range rows {
-		keys = append(keys, []button{{b.purchaseLabel(row), fmt.Sprint("check:", row.ID)}})
+		keys = append(keys, []button{{b.entryLabel(row), fmt.Sprint("check:", row.ID)}})
 	}
-	keys = append(keys, []button{{"📊 Отчёт", "show:month"}, {"🏠 Меню", "menu"}})
-	return b.send(ctx, user, "Выберите покупку для отмены. Бот попросит подтверждение.", keys)
+	keys = append(keys, []button{{"Отчёт", "show:month"}, {"Меню", "menu"}})
+	return b.send(ctx, user, "Мои последние операции\nНажмите на запись, чтобы проверить её и отменить.", keys)
 }
 
-func (b *Bot) purchaseLabel(row ledger.Expense) string {
-	return fmt.Sprintf("%s · %s · %s", row.At.In(b.zone).Format("02.01 15:04"), ledger.Categories[row.Category], ledger.Money(row.Amount))
+func (b *Bot) entryLabel(row ledger.Entry) string {
+	sign := "−"
+	if row.Income() {
+		sign = "+"
+	}
+	return fmt.Sprintf("#%d  %s%s · %s · %s", row.ID, sign, ledger.Money(row.Amount), ledger.Categories[row.Category], row.At.In(b.zone).Format("02.01 15:04"))
+}
+
+func (b *Bot) revokePrompt(ctx context.Context, user int64) error {
+	version, err := b.db.DeviceVersion(ctx, user)
+	if err != nil {
+		return err
+	}
+	if version == "" {
+		return b.send(ctx, user, "У вас нет подключённого iPhone.", navigation())
+	}
+	return b.send(ctx, user, "Отключить запись с вашего iPhone?", [][]button{{{"Отключить", "revoke:" + version}, {"Назад", "menu"}}})
+}
+
+// The transaction already committed. Retrying the webhook would replay the action.
+func (b *Bot) confirmed(ctx context.Context, user int64, text string) error {
+	if err := b.send(ctx, user, text, navigation()); err != nil {
+		slog.Warn("could not deliver operation receipt")
+	}
+	return nil
 }

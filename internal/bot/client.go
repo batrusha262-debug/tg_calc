@@ -13,6 +13,8 @@ import (
 	"strings"
 )
 
+var errRejected = errors.New("telegram declined request")
+
 func (b *Bot) send(ctx context.Context, id int64, text string, keys [][]button) error {
 	payload := map[string]any{"chat_id": id, "text": text}
 	if len(keys) > 0 {
@@ -85,8 +87,11 @@ func (b *Bot) post(ctx context.Context, method, contentType string, body io.Read
 	if err = json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&result); err != nil {
 		return fmt.Errorf("decode telegram response: %w", err)
 	}
-	if (method == "editMessageMedia" || method == "editMessageText") && resp.StatusCode == 400 && strings.Contains(result.Description, "message is not modified") {
+	if (method == "editMessageMedia" || method == "editMessageText" || method == "editMessageWidgetData") && resp.StatusCode == 400 && strings.Contains(result.Description, "message is not modified") {
 		return nil
+	}
+	if resp.StatusCode == 400 || resp.StatusCode == 403 || resp.StatusCode == 404 {
+		return fmt.Errorf("%w: %s HTTP %d", errRejected, method, resp.StatusCode)
 	}
 	if !result.OK || resp.StatusCode != 200 {
 		return fmt.Errorf("telegram %s: HTTP %d", method, resp.StatusCode)

@@ -23,6 +23,14 @@ assert pair["WFURL"]["Value"]["string"].endswith("/api/pair")
 assert "WFHTTPHeaders" not in pair
 assert expense["WFURL"]["Value"]["string"].endswith("/api/expenses")
 assert set(fields(expense["WFJSONValues"])) == {"category", "amount", "occurred_at", "request_id"}
+bindings = fields(expense["WFJSONValues"])
+for field, var in {"request_id": "identifier", "category": "typeCode", "amount": "cost", "occurred_at": "when"}.items():
+    assert bindings[field]["attachmentsByRange"]["{0, 1}"]["VariableName"] == var, field
+categories = fields(parameters("dictionary")[0]["WFItems"])
+assert {v["string"] for v in categories.values()} == {
+    "food", "cafe", "transport", "home", "health", "fun", "other",
+    "in_salary", "in_bonus", "in_work", "in_gift", "in_other",
+}, "income and expense choices"
 auth = fields(expense["WFHTTPHeaders"])["Authorization"]
 assert auth["string"] == "Bearer \ufffc"
 assert auth["attachmentsByRange"]["{7, 1}"]["VariableName"] == "key"

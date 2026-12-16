@@ -7,6 +7,7 @@ import (
 	"image/color"
 	"image/draw"
 	"image/png"
+	"sync"
 
 	"github.com/go-fonts/dejavu/dejavusans"
 	"golang.org/x/image/font"
@@ -16,82 +17,115 @@ import (
 	"github.com/batrusha262-debug/tg_calc/internal/ledger"
 )
 
+var reportFont = sync.OnceValues(func() (*opentype.Font, error) { return opentype.Parse(dejavusans.TTF) })
+
 func (s summary) chart(me, other string) ([]byte, error) {
-	ttf, err := opentype.Parse(dejavusans.TTF)
+	ttf, err := reportFont()
 	if err != nil {
 		return nil, fmt.Errorf("parse embedded font: %w", err)
 	}
-	face, err := opentype.NewFace(ttf, &opentype.FaceOptions{Size: 25, DPI: 72})
+	face, err := opentype.NewFace(ttf, &opentype.FaceOptions{Size: 30, DPI: 72})
 	if err != nil {
 		return nil, fmt.Errorf("prepare font: %w", err)
 	}
 	defer func() { _ = face.Close() }()
-	img := image.NewRGBA(image.Rect(0, 0, 1000, 525+len(s.order)*72))
-	ink := color.RGBA{24, 46, 68, 255}
-	teal := color.RGBA{0, 118, 124, 255}
-	violet := color.RGBA{123, 79, 186, 255}
-	line := color.RGBA{232, 238, 244, 255}
-	draw.Draw(img, img.Bounds(), image.White, image.Point{}, draw.Src)
-	rect := func(x, y, w, h int, c color.RGBA) {
-		if h > 0 && w > 0 {
+	big, err := opentype.NewFace(ttf, &opentype.FaceOptions{Size: 54, DPI: 72})
+	if err != nil {
+		return nil, fmt.Errorf("prepare heading: %w", err)
+	}
+	defer func() { _ = big.Close() }()
+
+	img := image.NewRGBA(image.Rect(0, 0, 1000, 628+max(1, len(s.order))*83))
+	ink := color.RGBA{21, 24, 30, 255}
+	hint := color.RGBA{94, 103, 116, 255}
+	blue := color.RGBA{5, 105, 226, 255}
+	sky := color.RGBA{119, 191, 251, 255}
+	line := color.RGBA{231, 237, 245, 255}
+	rect := func(x, y, w, h int, c color.Color) {
+		if w > 0 && h > 0 {
 			draw.Draw(img, image.Rect(x, y, x+w, y+h), image.NewUniform(c), image.Point{}, draw.Src)
 		}
 	}
-	label := func(x, y int, str string, right bool) {
-		d := font.Drawer{Dst: img, Src: image.NewUniform(ink), Face: face}
+	label := func(x, y int, str string, right bool, c color.Color, f font.Face) {
+		d := font.Drawer{Dst: img, Src: image.NewUniform(c), Face: f}
 		if right {
 			x -= d.MeasureString(str).Ceil()
 		}
 		d.Dot = fixed.P(x, y)
 		d.DrawString(str)
 	}
-	label(44, 55, "Расходы по категориям", false)
-	label(956, 55, ledger.Money(s.totals.sum()), true)
+	title, empty := s.heading()
+	dates := s.from.Format("02.01.06") + " — " + s.from.AddDate(0, 0, len(s.days)-1).Format("02.01.06")
+	draw.Draw(img, img.Bounds(), image.White, image.Point{}, draw.Src)
+	rect(44, 219, 912, 2, line)
+	label(44, 52, title, false, hint, face)
+	label(956, 52, dates, true, hint, face)
+	label(44, 115, ledger.Money(s.totals.sum()), false, ink, big)
 	for i, name := range []string{me, other} {
-		x := 44 + 456*i
-		rect(x, 87, 20, 20, []color.RGBA{teal, violet}[i])
-		if len([]rune(name)) > 12 {
-			name = string([]rune(name)[:11]) + "…"
+		if s.filter == "me" && i == 1 || s.filter == "other" && i == 0 {
+			continue
 		}
-		label(x+30, 107, name, false)
-		label(x+30, 147, ledger.Money(s.totals[i]), false)
+		x := 44
+		if i == 1 && s.filter == "all" {
+			x += 456
+		}
+		rect(x, 156, 12, 30, []color.RGBA{blue, sky}[i])
+		value := " · " + ledger.Money(s.totals[i])
+		maxWidth := 865
+		if s.filter == "all" {
+			maxWidth = 418
+		}
+		for len([]rune(name)) > 1 && font.MeasureString(face, name+value).Ceil() > maxWidth {
+			name = string([]rune(name)[:len([]rune(name))-1])
+		}
+		label(x+24, 181, name+value, false, ink, face)
 	}
-	y := 206
+	section := "Категории"
+	if s.income {
+		section = "Источники"
+	}
+	label(44, 280, section, false, hint, face)
+	y := 339
+	if len(s.order) == 0 {
+		label(44, y, empty, false, ink, face)
+		y += 83
+	}
 	for _, key := range s.order {
 		cat := s.categories[key]
-		peak := s.categories[s.order[0]].sum()
-		label(44, y, ledger.Categories[key], false)
-		label(956, y, ledger.Money(cat.sum()), true)
-		rect(44, y+12, 912, 16, line)
-		split := int(cat[0] * 912 / peak)
-		rect(44, y+12, split, 16, teal)
-		rect(44+split, y+12, int(cat.sum()*912/peak)-split, 16, violet)
-		y += 72
+		label(44, y, ledger.Categories[key], false, ink, face)
+		label(956, y, ledger.Money(cat.sum()), true, ink, face)
+		rect(44, y+15, 912, 10, line)
+		// Shares of the selected total, with each participant in a separate color.
+		width := func(v int64) int { return int(float64(v) / float64(s.totals.sum()) * 912) }
+		split := width(cat[0])
+		rect(44, y+15, split, 10, blue)
+		rect(44+split, y+15, width(cat.sum())-split, 10, sky)
+		y += 83
 	}
-	if s.totals.sum() == 0 {
-		label(44, y, "Расходов нет", false)
-		y += 40
-	}
-	label(44, y, "По дням · "+s.from.Format("02.01")+" — "+s.from.AddDate(0, 0, len(s.days)-1).Format("02.01"), false)
-	var peak int64 = 1
+	rect(44, y-23, 912, 2, line)
+	y += 27
+	label(44, y, "По дням", false, hint, face)
+	var peak int64
 	for _, d := range s.days {
 		peak = max(peak, d.sum())
 	}
-	if s.totals.sum() > 0 {
-		label(956, y, "Максимум "+ledger.Money(peak), true)
+	if peak > 0 {
+		label(956, y, "Максимум  "+ledger.Money(peak), true, hint, face)
 	}
 	step := 912 / len(s.days)
-	width := min(72, step-6)
-	y += 202
+	bar := min(72, step-6)
+	y += 192
 	rect(44, y, 912, 2, line)
 	for i, d := range s.days {
-		x := 44 + i*step + (step-width)/2
-		h := int(d.sum() * 174 / peak)
-		split := int(d[0] * 174 / peak)
-		rect(x, y-split, width, split, teal)
-		rect(x, y-h, width, h-split, violet)
+		x := 44 + i*step + (step-bar)/2
+		if peak > 0 && d.sum() > 0 {
+			h := max(2, int(float64(d.sum())/float64(peak)*165))
+			split := int(float64(d[0]) / float64(d.sum()) * float64(h))
+			rect(x, y-split, bar, split, blue)
+			rect(x, y-h, bar, h-split, sky)
+		}
 		if len(s.days) <= 7 || i%3 == 0 {
-			label(x+width/2-14, y+38, s.from.AddDate(0, 0, i).Format("02"), false)
+			label(x+bar/2-16, y+39, s.from.AddDate(0, 0, i).Format("02"), false, hint, face)
 		}
 	}
 	var buf bytes.Buffer
