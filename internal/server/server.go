@@ -14,23 +14,27 @@ import (
 	"strings"
 	"time"
 
-	"github.com/batrusha262-debug/tg_calc/internal/ledger"
-	"github.com/batrusha262-debug/tg_calc/internal/postgres"
+	"github.com/batrusha262-debug/tg_calc/internal/domain/entity"
+	"github.com/batrusha262-debug/tg_calc/internal/domain/rule"
+	"github.com/batrusha262-debug/tg_calc/internal/domain/service/categories"
+	"github.com/batrusha262-debug/tg_calc/internal/infrastructure/persistence"
 )
 
 type api struct {
-	store    *postgres.Store
+	store    *persistence.Store
 	username string
 	users    [2]int64
 	mini     MiniApp
+	catalog  categories.Service
 }
 
-func New(store *postgres.Store, username string, users [2]int64, hook http.Handler, mini MiniApp) http.Handler {
-	a := api{store, username, users, mini}
+func New(store *persistence.Store, username string, users [2]int64, hook http.Handler, mini MiniApp) http.Handler {
+	a := api{store: store, username: username, users: users, mini: mini, catalog: categories.Service{Source: store}}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /app", a.app)
 	mux.HandleFunc("GET /api/budget", a.budget)
 	mux.HandleFunc("POST /api/budget/entries", a.addEntry)
+	mux.HandleFunc("POST /api/budget/categories", a.createCategory)
 	mux.HandleFunc("POST /api/pair", a.pair)
 	mux.HandleFunc("POST /api/expenses", a.record)
 	mux.Handle("POST /api/telegram", hook)
@@ -43,6 +47,7 @@ type pairing struct {
 	Code  string `json:"code"`
 }
 type purchase struct {
+	Comment   string  `json:"comment"`
 	Category  string  `json:"category"`
 	Amount    string  `json:"amount"`
 	RequestID string  `json:"request_id"`
@@ -77,16 +82,19 @@ func (a api) pair(w http.ResponseWriter, r *http.Request) {
 }
 
 var requestID = regexp.MustCompile(`^[a-zA-Z0-9._:-]{1,100}$`)
+var categoryCode = regexp.MustCompile(`^[a-zA-Z0-9_]{1,48}$`)
 
 // A broken date formatter also removed the timestamp from the old identifier.
 var legacyID = regexp.MustCompile(`^-[1-9][0-9]{5}$`)
 
-func (p purchase) entry(now time.Time) (ledger.Entry, string) {
-	e := ledger.Entry{RequestID: p.RequestID, Category: p.Category, Amount: ledger.ParseAmount(p.Amount)}
+func (p purchase) entry(now time.Time) (entity.Entry, string) {
+	e := entity.Entry{RequestID: p.RequestID, Category: p.Category, Amount: rule.ParseAmount(p.Amount), Comment: strings.TrimSpace(p.Comment)}
 	switch {
 	case e.Amount == 0:
 		return e, "amount"
-	case ledger.Categories[e.Category] == "":
+	case !rule.ValidComment(e.Comment):
+		return e, "comment"
+	case !categoryCode.MatchString(e.Category):
 		return e, "category"
 	case !requestID.MatchString(e.RequestID):
 		return e, "request_id"
@@ -136,7 +144,7 @@ func (a api) save(w http.ResponseWriter, r *http.Request, token string, telegram
 		case errors.As(err, &fieldErr):
 			reason = "field_type"
 			switch fieldErr.Field {
-			case "amount", "category", "request_id", "occurred_at":
+			case "amount", "category", "request_id", "occurred_at", "comment":
 				reason = fieldErr.Field + "_type"
 			}
 		case errors.As(err, &sizeErr):
@@ -158,7 +166,7 @@ func (a api) save(w http.ResponseWriter, r *http.Request, token string, telegram
 		reject(w, r, 400, code, reason)
 		return
 	}
-	var result ledger.Entry
+	var result entity.Entry
 	var err error
 	if telegramUser > 0 {
 		if entry.At.IsZero() {
@@ -170,12 +178,14 @@ func (a api) save(w http.ResponseWriter, r *http.Request, token string, telegram
 		result, err = a.store.Record(r.Context(), token, a.users, entry)
 	}
 	switch {
-	case errors.Is(err, postgres.ErrUnauthorized):
+	case errors.Is(err, persistence.ErrUnauthorized):
 		reject(w, r, 401, "unauthorized", "unconfirmed_or_revoked")
-	case errors.Is(err, postgres.ErrRateLimited):
+	case errors.Is(err, persistence.ErrCategory):
+		reject(w, r, 400, "invalid_purchase", "category")
+	case errors.Is(err, persistence.ErrRateLimited):
 		w.Header().Set("Retry-After", "60")
 		reject(w, r, 429, "rate_limited", "device_limit")
-	case errors.Is(err, postgres.ErrConflict):
+	case errors.Is(err, persistence.ErrConflict):
 		reject(w, r, 409, "request_id_conflict", "changed_purchase")
 	case err != nil:
 		reject(w, r, 503, "unavailable", "storage")
@@ -184,7 +194,7 @@ func (a api) save(w http.ResponseWriter, r *http.Request, token string, telegram
 		respond(w, 200, receipt{result.ID, "canceled", "Запись уже отменена"})
 	default:
 		slog.InfoContext(r.Context(), "expense acknowledged", "status", "saved", "legacy_empty_time", entry.At.IsZero())
-		respond(w, 200, receipt{result.ID, "saved", result.Label() + " · " + ledger.Money(result.Amount) + " · " + ledger.Categories[input.Category]})
+		respond(w, 200, receipt{result.ID, "saved", result.Label() + " · " + rule.Money(result.Amount) + " · " + result.CategoryTitle})
 	}
 }
 
