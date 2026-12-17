@@ -13,8 +13,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/batrusha262-debug/tg_calc/internal/ledger"
-	"github.com/batrusha262-debug/tg_calc/internal/postgres"
+	"github.com/batrusha262-debug/tg_calc/internal/domain/entity"
+	"github.com/batrusha262-debug/tg_calc/internal/infrastructure/persistence"
 )
 
 func TestLedgerFlow(t *testing.T) {
@@ -23,7 +23,7 @@ func TestLedgerFlow(t *testing.T) {
 		t.Skip("requires isolated TEST_DATABASE_URL")
 	}
 	ctx := t.Context()
-	db, err := postgres.Open(ctx, dsn)
+	db, err := persistence.Open(ctx, dsn)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -110,7 +110,7 @@ func TestLedgerFlow(t *testing.T) {
 	other := pair(bob)
 	check(other, strings.Replace(body, "1250,50", "349.50", 1), 200)
 	ids := [2]int64{alice, bob}
-	read := func() []ledger.Entry {
+	read := func() []entity.Entry {
 		rows, err := db.Range(ctx, ids, now, now.Add(time.Hour))
 		if err != nil {
 			t.Fatal(err)

@@ -14,7 +14,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/batrusha262-debug/tg_calc/internal/ledger"
+	"github.com/batrusha262-debug/tg_calc/internal/domain/rule"
+	"github.com/batrusha262-debug/tg_calc/internal/domain/service/categories"
 )
 
 type MiniApp struct {
@@ -91,6 +92,7 @@ func (a api) addEntry(w http.ResponseWriter, r *http.Request) {
 }
 
 type movement struct {
+	Comment  string `json:"comment,omitempty"`
 	Category string `json:"category"`
 	Amount   int64  `json:"amount"`
 	Mine     bool   `json:"mine"`
@@ -98,11 +100,14 @@ type movement struct {
 }
 
 type monthView struct {
-	Month      string            `json:"month"`
-	Today      string            `json:"today"`
-	Other      string            `json:"other"`
-	Categories map[string]string `json:"categories"`
-	Entries    []movement        `json:"entries"`
+	Month          string            `json:"month"`
+	Today          string            `json:"today"`
+	Other          string            `json:"other"`
+	Categories     map[string]string `json:"categories"`
+	CategoryOrder  []string          `json:"category_order"`
+	CategoryIcons  map[string]string `json:"category_icons"`
+	AvailableIcons []string          `json:"available_icons"`
+	Entries        []movement        `json:"entries"`
 }
 
 func (a api) budget(w http.ResponseWriter, r *http.Request) {
@@ -112,7 +117,7 @@ func (a api) budget(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	now := time.Now().In(a.mini.Zone)
-	from, _ := ledger.Period(now, "month")
+	from, _ := rule.Period(now, "month")
 	if raw := r.URL.Query().Get("month"); raw != "" {
 		selected, err := time.ParseInLocation("2006-01", raw, a.mini.Zone)
 		if err != nil || selected.Year() < 2000 || selected.After(from) {
@@ -133,9 +138,29 @@ func (a api) budget(w http.ResponseWriter, r *http.Request) {
 	if user == a.users[1] {
 		other = a.mini.Names[0]
 	}
-	result := monthView{Month: from.Format("2006-01"), Today: now.Format(time.DateOnly), Other: other, Categories: ledger.Categories, Entries: make([]movement, 0, len(rows))}
+	catalog, err := a.catalog.ListByTitle(r.Context())
+	if err != nil {
+		respond(w, 503, "unavailable")
+		return
+	}
+	result := monthView{
+		Month: from.Format("2006-01"), Today: now.Format(time.DateOnly), Other: other,
+		Categories: make(map[string]string, len(catalog)), CategoryOrder: make([]string, 0, len(catalog)),
+		CategoryIcons: make(map[string]string), AvailableIcons: categories.AvailableIcons(),
+		Entries: make([]movement, 0, len(rows)),
+	}
+	for _, category := range catalog {
+		result.Categories[category.Code] = category.Title
+		result.CategoryOrder = append(result.CategoryOrder, category.Code)
+		if category.Icon != "" {
+			result.CategoryIcons[category.Code] = category.Icon
+		}
+	}
 	for _, e := range rows {
-		result.Entries = append(result.Entries, movement{Category: e.Category, Amount: e.Amount, Mine: e.User == user, At: e.At.In(a.mini.Zone).Format("2006-01-02T15:04")})
+		result.Entries = append(result.Entries, movement{
+			Category: e.Category, Amount: e.Amount, Mine: e.User == user,
+			At: e.At.In(a.mini.Zone).Format("2006-01-02T15:04"), Comment: e.Comment,
+		})
 	}
 	respond(w, 200, result)
 }
